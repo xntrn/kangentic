@@ -41,6 +41,7 @@
  */
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { resolveWslGatewayAddress } from './shared/wsl-network';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { makeTaskCounter, type TaskCounter } from './mcp-http/handler-helpers';
@@ -97,6 +98,13 @@ export interface McpServerNetworkConfig {
    * for that file's `127.0.0.1`.
    */
   callbackHost?: string;
+  /**
+   * NOT user config: the WSL vswitch gateway address the server also listens
+   * on, resolved at startup by `startMcpHttpServer` (see the WSL listener
+   * there). Allowlisted like `callbackHost` so a request from inside a WSL
+   * distro naming it in its `Host` header passes DNS-rebinding protection.
+   */
+  wslGatewayHost?: string;
 }
 
 export interface McpHttpServerHandle {
@@ -167,8 +175,15 @@ export async function startMcpHttpServer(
     sessions: getSteeringContext()?.sessionManager ?? null,
   });
 
-  const httpServer: Server = createServer((req, res) => {
-    handleHttpRequest(req, res, expectedTokenBuffer, buildContext, taskCounter, getBrowserAutomationConfig, networkConfig, resolveSteering, resolveBrowser)
+  // Resolved up front so the request handler's DNS-rebinding allowlist and
+  // the WSL listener below agree on the same address (or its absence).
+  const wslGatewayAddress = process.platform === 'win32' ? resolveWslGatewayAddress() : null;
+  const effectiveNetworkConfig: McpServerNetworkConfig = wslGatewayAddress
+    ? { ...networkConfig, wslGatewayHost: wslGatewayAddress }
+    : networkConfig;
+
+  const requestListener = (req: IncomingMessage, res: ServerResponse): void => {
+    handleHttpRequest(req, res, expectedTokenBuffer, buildContext, taskCounter, getBrowserAutomationConfig, effectiveNetworkConfig, resolveSteering, resolveBrowser)
       .catch((error) => {
         console.error('[mcp-http] Request handler crashed:', error);
         if (!res.headersSent) {
@@ -178,7 +193,8 @@ export async function startMcpHttpServer(
           res.end();
         }
       });
-  });
+  };
+  const httpServer: Server = createServer(requestListener);
 
   // Permanent error listener so any post-listen server-level errors (e.g.,
   // EMFILE under heavy load, EADDRINUSE if a stale binding lingers) get
@@ -217,6 +233,37 @@ export async function startMcpHttpServer(
 
   console.log(`[mcp-http] Listening on ${baseUrl} (bind ${bindAddress})`);
 
+  // WSL listener: a claude spawned INSIDE a NAT-mode WSL2 distro cannot reach
+  // Windows loopback, only the host's address on the WSL vswitch (its default
+  // gateway). Bind a second listener on exactly that address - and only it -
+  // so sessions in WSL can dial in while the port stays unreachable from the
+  // LAN (the vswitch is host-internal), keeping the loopback-default security
+  // posture. Skipped when the default bind was already widened (a wildcard
+  // bind covers the gateway address) and when there is no WSL NAT adapter
+  // (WSL absent, or mirrored networking - where loopback works from WSL).
+  // Best-effort: a bind failure logs and leaves loopback-only behavior.
+  let wslServer: Server | null = null;
+  const isWildcardBind = bindAddress === '0.0.0.0' || bindAddress === '::';
+  if (wslGatewayAddress && !isWildcardBind) {
+    wslServer = createServer(requestListener);
+    wslServer.on('error', (error) => {
+      console.error('[mcp-http] WSL listener error:', error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        wslServer!.once('error', reject);
+        wslServer!.listen(address.port, wslGatewayAddress, () => {
+          wslServer!.removeListener('error', reject);
+          resolve();
+        });
+      });
+      console.log(`[mcp-http] Also listening on http://${wslGatewayAddress}:${address.port}/mcp (WSL vswitch gateway)`);
+    } catch (error) {
+      console.warn('[mcp-http] Could not bind the WSL vswitch gateway; WSL sessions fall back to loopback URLs:', (error as Error).message);
+      wslServer = null;
+    }
+  }
+
   return {
     baseUrl,
     token,
@@ -228,6 +275,7 @@ export async function startMcpHttpServer(
       sessionSendCoordinator?.dispose();
       sessionSendCoordinator = null;
       closeMcpHttpServerSafely(httpServer);
+      if (wslServer) closeMcpHttpServerSafely(wslServer);
     },
   };
 }
@@ -302,7 +350,7 @@ export function parseMcpRequestPath(pathname: string): { projectId: string; call
  */
 export function buildAllowedHosts(localPort: number | string, networkConfig: McpServerNetworkConfig): string[] {
   const allowedHosts = ['127.0.0.1', `127.0.0.1:${localPort}`, 'localhost', '[::1]'];
-  for (const host of [networkConfig.bindAddress, networkConfig.callbackHost]) {
+  for (const host of [networkConfig.bindAddress, networkConfig.callbackHost, networkConfig.wslGatewayHost]) {
     if (host && host !== '127.0.0.1') {
       const hostAsSentInHeader = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
       allowedHosts.push(hostAsSentInHeader, `${hostAsSentInHeader}:${localPort}`);

@@ -1164,6 +1164,12 @@ To point an external MCP client (a manually-run remote OpenCode server's own `op
 
 **Remote OpenCode sessions are not automatically wired**, and widening these settings does not change that: `opencode attach <url>` (which Kangentic spawns in OpenCode's remote-execution mode) is a stateless HTTP client to a server that was started, and had its config fixed, independently and earlier. It has no config-push mechanism (`opencode attach --help` lists only `--dir`, `--continue`, `--session`, `--fork`, `--username`, `--password`), so env vars Kangentic sets on the attach process are never read by the already-running server. This holds even when the target server is on the same machine.
 
+#### WSL sessions
+
+A claude spawned inside a NAT-mode WSL2 distro cannot reach Windows loopback - the host is only reachable at its address on the WSL vswitch (the distro's default gateway). Kangentic handles this automatically, without widening `bindAddress`: at startup it binds a **second listener on exactly that gateway address** (`vEthernet (WSL)` adapter; skipped when the adapter is absent, e.g. Windows 11 mirrored networking where loopback works from WSL, or when a wildcard bind already covers it), allowlists the address for DNS-rebinding protection, and the Claude command-builder rewrites the per-session `mcp.json` URL host to the gateway for WSL-shell sessions. The vswitch is host-internal, so this does not expose the port to the LAN.
+
+One prerequisite is outside Kangentic's control: **Windows Defender Firewall must allow the inbound connection**. In particular, if the "Allow access?" prompt for the app was ever dismissed, Windows keeps explicit *Block* rules (which override any Allow rule) - remove those, or add a scoped allow such as `New-NetFirewallRule -DisplayName "Kangentic WSL MCP" -Direction Inbound -Action Allow -Protocol TCP -RemoteAddress 172.16.0.0/12 -LocalAddress 172.16.0.0/12` (both ends inside WSL's private NAT range). Diagnose with a raw connect from the distro: `bash -c '</dev/tcp/<gateway>/<port>'` - note Defender's default stealth mode makes even closed ports time out rather than refuse.
+
 ### Permissions
 
 Agents Kangentic spawns never see a permission prompt for Kangentic's own tools. Three layers cover the axes (which mode, which project):

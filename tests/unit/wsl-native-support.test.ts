@@ -24,6 +24,8 @@ import {
   convertWindowsExePath,
 } from '../../src/shared/paths';
 import { CommandBuilder } from '../../src/main/agent/adapters/claude';
+import { resolveWslGatewayAddress, rewriteLoopbackHostForWsl } from '../../src/main/agent/shared/wsl-network';
+import { buildAllowedHosts } from '../../src/main/agent/mcp-http-server';
 
 describe('parseWslUncPath', () => {
   it('parses \\\\wsl$\\<distro> paths', () => {
@@ -261,5 +263,95 @@ describe('Claude merged settings for WSL sessions', () => {
     // The exe path is always emitted; the WSL UNC cliPath converts at spawn
     // time (adaptCommandForShell), not here -- builder output keeps it quoted.
     expect(posix.command).toContain('claude');
+  });
+});
+
+describe('WSL MCP reachability (wsl-network + allowlist)', () => {
+  const wslAdapterInterfaces = {
+    'Ethernet': [
+      { address: '192.168.1.20', family: 'IPv4' as const, internal: false },
+    ],
+    'vEthernet (WSL (Hyper-V firewall))': [
+      { address: 'fe80::1', family: 'IPv6' as const, internal: false },
+      { address: '172.29.112.1', family: 'IPv4' as const, internal: false },
+    ],
+    'Loopback Pseudo-Interface 1': [
+      { address: '127.0.0.1', family: 'IPv4' as const, internal: true },
+    ],
+  } as never;
+
+  it('resolveWslGatewayAddress finds the vEthernet (WSL) IPv4', () => {
+    expect(resolveWslGatewayAddress(wslAdapterInterfaces)).toBe('172.29.112.1');
+  });
+
+  it('resolveWslGatewayAddress accepts the classic adapter name', () => {
+    const interfaces = {
+      'vEthernet (WSL)': [{ address: '172.20.0.1', family: 'IPv4' as const, internal: false }],
+    } as never;
+    expect(resolveWslGatewayAddress(interfaces)).toBe('172.20.0.1');
+  });
+
+  it('resolveWslGatewayAddress returns null without a WSL adapter (mirrored mode / no WSL)', () => {
+    const interfaces = {
+      'Ethernet': [{ address: '192.168.1.20', family: 'IPv4' as const, internal: false }],
+    } as never;
+    expect(resolveWslGatewayAddress(interfaces)).toBeNull();
+    expect(resolveWslGatewayAddress({} as never)).toBeNull();
+  });
+
+  it('rewriteLoopbackHostForWsl rewrites loopback hosts, preserving port/path/query', () => {
+    expect(rewriteLoopbackHostForWsl('http://127.0.0.1:49157/mcp/proj-1/sess-2', '172.29.112.1'))
+      .toBe('http://172.29.112.1:49157/mcp/proj-1/sess-2');
+    expect(rewriteLoopbackHostForWsl('http://localhost:8080/mcp?x=1', '172.29.112.1'))
+      .toBe('http://172.29.112.1:8080/mcp?x=1');
+  });
+
+  it('rewriteLoopbackHostForWsl leaves non-loopback and gateway-less URLs alone', () => {
+    expect(rewriteLoopbackHostForWsl('http://192.168.1.5:8080/mcp', '172.29.112.1'))
+      .toBe('http://192.168.1.5:8080/mcp');
+    expect(rewriteLoopbackHostForWsl('http://127.0.0.1:8080/mcp', null))
+      .toBe('http://127.0.0.1:8080/mcp');
+    expect(rewriteLoopbackHostForWsl('not a url', '172.29.112.1')).toBe('not a url');
+  });
+
+  it('buildAllowedHosts includes the WSL gateway host when resolved', () => {
+    const hosts = buildAllowedHosts(49157, {
+      bindAddress: '127.0.0.1',
+      wslGatewayHost: '172.29.112.1',
+    });
+    expect(hosts).toContain('172.29.112.1');
+    expect(hosts).toContain('172.29.112.1:49157');
+  });
+
+  it('mcp.json url is rewritten to the WSL gateway for WSL sessions when a gateway exists', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kangentic-mcp-'));
+    try {
+      const sessionDir = path.join(tmp, '.kangentic', 'sessions', 'mcp-wsl');
+      fs.mkdirSync(sessionDir, { recursive: true });
+      const builder = new CommandBuilder();
+      builder.buildClaudeCommand({
+        cliPath: '\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\claude',
+        taskId: 'mcp-wsl-task',
+        cwd: tmp,
+        permissionMode: 'default',
+        statusOutputPath: path.join(sessionDir, 'status.json'),
+        shell: 'wsl -d Ubuntu',
+        mcpServerEnabled: true,
+        mcpServerUrl: 'http://127.0.0.1:49157/mcp/proj-1/sess-1',
+        mcpServerToken: 'test-token',
+      });
+      const mcpJson = JSON.parse(fs.readFileSync(path.join(sessionDir, 'mcp.json'), 'utf-8'));
+      const emittedUrl = mcpJson.mcpServers.kangentic.url;
+      const gateway = resolveWslGatewayAddress();
+      if (gateway) {
+        // Machine has a WSL NAT adapter: URL must point at it.
+        expect(emittedUrl).toBe(`http://${gateway}:49157/mcp/proj-1/sess-1`);
+      } else {
+        // No adapter (CI, mirrored mode): loopback preserved.
+        expect(emittedUrl).toBe('http://127.0.0.1:49157/mcp/proj-1/sess-1');
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

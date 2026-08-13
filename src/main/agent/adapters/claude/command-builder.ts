@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { toForwardSlash, toWslPath, quoteArg, isUnixLikeShell, isWslShell } from '../../../../shared/paths';
 import { resolveBridgeScript } from '../../shared/bridge-utils';
+import { rewriteLoopbackHostForWsl } from '../../shared/wsl-network';
 import { interpolateTemplate } from '../../shared/template-utils';
 import { buildHooks } from './hook-manager';
 import type { ClaudeHookEntry } from './hook-manager';
@@ -369,11 +370,20 @@ export class CommandBuilder {
     // on every Kangentic launch, so a stale mcp.json from a previous
     // run can't be reused.
     if (options.mcpServerEnabled !== false && options.mcpServerUrl && options.mcpServerToken) {
+      // A claude inside a NAT-mode WSL2 distro cannot reach Windows loopback;
+      // the host is only reachable at its WSL vswitch gateway address, which
+      // the MCP server also listens on (see startMcpHttpServer's WSL
+      // listener). Rewrite the emitted URL for WSL sessions; a no-op when no
+      // gateway exists (mirrored networking, where loopback works) or the
+      // host was user-configured to something non-loopback already.
+      const mcpUrl = options.shell && isWslShell(options.shell)
+        ? rewriteLoopbackHostForWsl(options.mcpServerUrl)
+        : options.mcpServerUrl;
       const mcpConfig = {
         mcpServers: {
           kangentic: {
             type: 'http' as const,
-            url: options.mcpServerUrl,
+            url: mcpUrl,
             headers: { 'X-Kangentic-Token': options.mcpServerToken },
           },
         },
