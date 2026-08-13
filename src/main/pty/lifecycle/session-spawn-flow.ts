@@ -357,7 +357,12 @@ export async function performSpawn(
   // `input.command` is the raw pre-shell-adaptation command; the parser reads the
   // model only from the flag region (before the end-of-options `--`), never the
   // prompt, so the input shape is stable regardless of the target shell.
-  const configuredModel = input.agentParser?.configuredModelFromCommand?.(input.command);
+  // Fallback: input.modelSeed covers commands that deliberately encode no
+  // model - a RESUME keeps the session's model off the CLI, and an agent
+  // whose telemetry only flows on new activity (codex rollout appends)
+  // would otherwise leave the card's "Resuming agent..." spinner up
+  // indefinitely (it clears only once a model display name is known).
+  const configuredModel = input.agentParser?.configuredModelFromCommand?.(input.command) ?? input.modelSeed;
   if (configuredModel) {
     context.telemetry.setSessionUsage(id, {
       model: { id: configuredModel.id, displayName: configuredModel.displayName },

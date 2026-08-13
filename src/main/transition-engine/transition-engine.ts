@@ -320,6 +320,22 @@ export class TransitionEngine {
     // Last chance to abort before creating a PTY process
     signal?.throwIfAborted();
 
+    // A resume's command deliberately carries no --model (it keeps the
+    // session's own model), so the spawn-time command seed has nothing to
+    // parse. Seed the card's model from the retiring record instead - for an
+    // agent whose telemetry only flows on NEW activity (codex rollout
+    // appends), no seed means the "Resuming agent..." spinner never clears.
+    // Live telemetry overrides the seed as usual.
+    const retiredRecord = canResume && intent.retireRecordId
+      ? this.sessionRepo?.findByAnyId(intent.retireRecordId)
+      : undefined;
+    const modelSeed = retiredRecord?.model_id
+      ? {
+          id: retiredRecord.model_id,
+          displayName: retiredRecord.model_display_name || retiredRecord.model_id,
+        }
+      : undefined;
+
     console.log(`[spawnAgent] Spawning PTY session for ${agentName}...`);
     const session = await this.sessionManager.spawn({
       id: ptySessionId,
@@ -334,6 +350,7 @@ export class TransitionEngine {
       agentParser: adapter,
       agentName: adapter.name,
       agentSessionId,
+      modelSeed,
       isolatedSwimlaneId,
       exitSequence: adapter.getExitSequence?.() ?? ['\x03'],
     });

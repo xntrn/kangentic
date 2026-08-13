@@ -4087,6 +4087,16 @@ export interface SpawnSessionInput {
    */
   agentSessionId?: string | null;
   /**
+   * Model seed for the card when the spawn command itself encodes no model.
+   * A RESUME deliberately keeps the session's model off the CLI, so
+   * `configuredModelFromCommand` has nothing to parse - and an agent whose
+   * telemetry only flows on NEW activity (codex rollout appends) would leave
+   * the card on the "Resuming agent..." spinner indefinitely, since that
+   * spinner clears only once a model display name is known. Sourced from the
+   * retiring session record; live agent telemetry overrides it as usual.
+   */
+  modelSeed?: { id: string; displayName: string };
+  /**
    * The swimlane this PTY's session is isolated to (null = the task's main
    * session). Carried onto the live Session so the terminal can badge Main vs
    * Isolated. Defaults to null when omitted.
