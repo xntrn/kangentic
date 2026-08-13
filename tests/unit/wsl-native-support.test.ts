@@ -1,0 +1,265 @@
+/**
+ * Unit tests for native WSL session support:
+ *  - parseWslUncPath / isWslShell / toWslPath WSL-UNC handling (shared/paths)
+ *  - convertWindowsExePath quote-style coverage (single-quoted exe paths are
+ *    what quoteArg actually produces for unix-like shells, including WSL)
+ *  - Claude command-builder emitting WSL-form paths in the merged settings
+ *    (statusLine command, hook commands) and CLI args (--settings) when the
+ *    session shell is WSL
+ *
+ * The merged-settings tests write real files, so the WSL-conversion
+ * assertions only make sense where Windows-shaped paths exist: they are
+ * win32-gated, mirroring the adaptCommandForShell suite. The POSIX
+ * invariance test runs everywhere and guards macOS/Linux from any
+ * accidental mangling.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {
+  parseWslUncPath,
+  isWslShell,
+  toWslPath,
+  convertWindowsExePath,
+} from '../../src/shared/paths';
+import { CommandBuilder } from '../../src/main/agent/adapters/claude';
+
+describe('parseWslUncPath', () => {
+  it('parses \\\\wsl$\\<distro> paths', () => {
+    expect(parseWslUncPath('\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\claude')).toEqual({
+      distro: 'Ubuntu',
+      linuxPath: '/home/dev/.local/bin/claude',
+    });
+  });
+
+  it('parses \\\\wsl.localhost\\<distro> paths', () => {
+    expect(parseWslUncPath('\\\\wsl.localhost\\Ubuntu-24.04\\usr\\local\\bin\\codex')).toEqual({
+      distro: 'Ubuntu-24.04',
+      linuxPath: '/usr/local/bin/codex',
+    });
+  });
+
+  it('accepts forward-slash form', () => {
+    expect(parseWslUncPath('//wsl$/Ubuntu/home/dev/bin/claude')).toEqual({
+      distro: 'Ubuntu',
+      linuxPath: '/home/dev/bin/claude',
+    });
+  });
+
+  it('is case-insensitive on the wsl prefix', () => {
+    expect(parseWslUncPath('\\\\WSL.LOCALHOST\\Debian\\opt\\cli')).toEqual({
+      distro: 'Debian',
+      linuxPath: '/opt/cli',
+    });
+  });
+
+  it('returns the distro root for a bare distro path', () => {
+    expect(parseWslUncPath('\\\\wsl$\\Ubuntu')).toEqual({ distro: 'Ubuntu', linuxPath: '/' });
+  });
+
+  it('rejects non-WSL UNC paths', () => {
+    expect(parseWslUncPath('\\\\server\\share\\file')).toBeNull();
+    expect(parseWslUncPath('\\\\wslx\\Ubuntu\\home')).toBeNull();
+  });
+
+  it('rejects drive and POSIX paths', () => {
+    expect(parseWslUncPath('C:\\Users\\dev')).toBeNull();
+    expect(parseWslUncPath('/usr/local/bin/claude')).toBeNull();
+  });
+
+  it('rejects a bare \\\\wsl$ with no distro segment', () => {
+    expect(parseWslUncPath('\\\\wsl$')).toBeNull();
+    expect(parseWslUncPath('\\\\wsl$\\')).toBeNull();
+  });
+});
+
+describe('isWslShell', () => {
+  it('matches wsl shell specs and display names', () => {
+    expect(isWslShell('wsl -d Ubuntu')).toBe(true);
+    expect(isWslShell('WSL: Ubuntu')).toBe(true);
+    expect(isWslShell('wsl')).toBe(true);
+  });
+
+  it('rejects non-WSL shells', () => {
+    expect(isWslShell('c:\\windows\\system32\\cmd.exe')).toBe(false);
+    expect(isWslShell('powershell')).toBe(false);
+    expect(isWslShell('/bin/bash')).toBe(false);
+    expect(isWslShell('c:\\program files\\git\\usr\\bin\\bash.exe')).toBe(false);
+  });
+});
+
+describe('toWslPath WSL-UNC handling', () => {
+  it('maps a WSL UNC path to the native Linux path', () => {
+    expect(toWslPath('\\\\wsl$\\Ubuntu\\home\\dev\\bin\\claude')).toBe('/home/dev/bin/claude');
+    expect(toWslPath('\\\\wsl.localhost\\Ubuntu\\home\\dev')).toBe('/home/dev');
+  });
+
+  it('still maps drive paths to /mnt/<drive>', () => {
+    expect(toWslPath('C:\\Users\\dev\\proj\\status.json')).toBe('/mnt/c/Users/dev/proj/status.json');
+    expect(toWslPath('C:/Users/dev/proj/status.json')).toBe('/mnt/c/Users/dev/proj/status.json');
+  });
+
+  it('keeps best-effort slash normalization for other UNC shares', () => {
+    expect(toWslPath('\\\\server\\share\\file')).toBe('//server/share/file');
+  });
+});
+
+// convertWindowsExePath has no platform guard -- runs on all platforms
+describe('convertWindowsExePath quote styles and WSL UNC', () => {
+  it('converts a single-quoted drive exe path for WSL (quoteArg output for unix-like shells)', () => {
+    const cmd = "'C:\\Users\\dev\\.local\\bin\\claude.cmd' --print 'hello'";
+    expect(convertWindowsExePath(cmd, true)).toBe(
+      "/mnt/c/Users/dev/.local/bin/claude.cmd --print 'hello'",
+    );
+  });
+
+  it('converts a single-quoted drive exe path for Git Bash', () => {
+    const cmd = "'C:\\Users\\dev\\.local\\bin\\claude.cmd' --print 'hello'";
+    expect(convertWindowsExePath(cmd, false)).toBe(
+      "/c/Users/dev/.local/bin/claude.cmd --print 'hello'",
+    );
+  });
+
+  it('re-quotes a single-quoted converted path containing spaces', () => {
+    const cmd = "'C:\\Program Files\\claude\\claude.exe' --print 'x'";
+    expect(convertWindowsExePath(cmd, true)).toBe(
+      "'/mnt/c/Program Files/claude/claude.exe' --print 'x'",
+    );
+  });
+
+  it('maps an unquoted WSL UNC exe path to the native Linux path', () => {
+    const cmd = '\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\claude --resume abc';
+    expect(convertWindowsExePath(cmd, true)).toBe('/home/dev/.local/bin/claude --resume abc');
+  });
+
+  it('maps a single-quoted WSL UNC exe path to the native Linux path', () => {
+    const cmd = "'\\\\wsl.localhost\\Ubuntu\\home\\dev\\.local\\bin\\claude' --print 'x'";
+    expect(convertWindowsExePath(cmd, true)).toBe("/home/dev/.local/bin/claude --print 'x'");
+  });
+
+  it('maps a double-quoted WSL UNC exe path to the native Linux path', () => {
+    const cmd = '"\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\claude" --print "x"';
+    expect(convertWindowsExePath(cmd, true)).toBe('/home/dev/.local/bin/claude --print "x"');
+  });
+
+  it('does NOT strip the WSL UNC prefix for non-WSL shells (Git Bash cannot exec into a distro)', () => {
+    const cmd = '\\\\wsl$\\Ubuntu\\home\\dev\\bin\\claude --print "x"';
+    expect(convertWindowsExePath(cmd, false)).toBe('//wsl$/Ubuntu/home/dev/bin/claude --print "x"');
+  });
+});
+
+describe('Claude merged settings for WSL sessions', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kangentic-wsl-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function buildSession(shell?: string) {
+    const builder = new CommandBuilder();
+    const sessionDir = path.join(tmpDir, '.kangentic', 'sessions', 'wsl-sess');
+    const statusOutput = path.join(sessionDir, 'status.json');
+    const eventsOutput = path.join(sessionDir, 'events.jsonl');
+    fs.mkdirSync(sessionDir, { recursive: true });
+
+    const command = builder.buildClaudeCommand({
+      cliPath: '\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\claude',
+      taskId: 'wsl-task',
+      cwd: tmpDir,
+      permissionMode: 'default',
+      sessionId: 'wsl-sess',
+      statusOutputPath: statusOutput,
+      eventsOutputPath: eventsOutput,
+      shell,
+    });
+    const merged = JSON.parse(
+      fs.readFileSync(path.join(sessionDir, 'settings.json'), 'utf-8'),
+    );
+    return { command, merged, statusOutput, eventsOutput };
+  }
+
+  // Windows-shaped session paths only exist on win32; on POSIX the same code
+  // path is covered by the invariance test below.
+  it.runIf(process.platform === 'win32')(
+    'statusLine command uses /mnt/<drive> paths when the shell is WSL',
+    () => {
+      const { merged, statusOutput } = buildSession('wsl -d Ubuntu');
+      expect(merged.statusLine.type).toBe('command');
+      expect(merged.statusLine.command).toMatch(/^node "\/mnt\/[a-z]\//);
+      expect(merged.statusLine.command).toContain(toWslPath(statusOutput));
+      expect(merged.statusLine.command).not.toMatch(/[A-Za-z]:[\\/]/);
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'hook commands use /mnt/<drive> paths when the shell is WSL',
+    () => {
+      const { merged, eventsOutput } = buildSession('wsl -d Ubuntu');
+      const stopEntries = merged.hooks.Stop;
+      const hookCommand = stopEntries[stopEntries.length - 1].hooks[0].command;
+      expect(hookCommand).toMatch(/^node "\/mnt\/[a-z]\//);
+      expect(hookCommand).toContain(toWslPath(eventsOutput));
+      expect(hookCommand).not.toMatch(/[A-Za-z]:[\\/]/);
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    '--settings and --mcp-config args are WSL paths when the shell is WSL',
+    () => {
+      const builder = new CommandBuilder();
+      const sessionDir = path.join(tmpDir, '.kangentic', 'sessions', 'mcp-sess');
+      const statusOutput = path.join(sessionDir, 'status.json');
+      fs.mkdirSync(sessionDir, { recursive: true });
+
+      const command = builder.buildClaudeCommand({
+        cliPath: '\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\claude',
+        taskId: 'mcp-task',
+        cwd: tmpDir,
+        permissionMode: 'default',
+        sessionId: 'mcp-sess',
+        statusOutputPath: statusOutput,
+        shell: 'wsl -d Ubuntu',
+        mcpServerEnabled: true,
+        mcpServerUrl: 'http://127.0.0.1:39217/mcp/proj-1',
+        mcpServerToken: 'test-token',
+      });
+
+      const settingsArg = command.match(/--settings (\S+)/)?.[1];
+      const mcpArg = command.match(/--mcp-config (\S+)/)?.[1];
+      expect(settingsArg).toBe(toWslPath(path.join(sessionDir, 'settings.json')));
+      expect(mcpArg).toBe(toWslPath(path.join(sessionDir, 'mcp.json')));
+      expect(settingsArg).toMatch(/^\/mnt\/[a-z]\//);
+      expect(mcpArg).toMatch(/^\/mnt\/[a-z]\//);
+    },
+  );
+
+  it.runIf(process.platform === 'win32')(
+    'non-WSL shells keep forward-slash Windows paths (regression)',
+    () => {
+      const { merged, command } = buildSession('powershell');
+      expect(merged.statusLine.command).toMatch(/"[A-Za-z]:\//);
+      expect(merged.statusLine.command).not.toContain('/mnt/');
+      expect(command).not.toContain('/mnt/');
+    },
+  );
+
+  // Runs on ALL platforms: a WSL-labelled shell must never mangle paths that
+  // are already POSIX (macOS/Linux hosts, or WSL-side project dirs).
+  it('leaves POSIX session paths untouched even when the shell is WSL', () => {
+    const posix = buildSession('wsl -d Ubuntu');
+    if (process.platform !== 'win32') {
+      expect(posix.merged.statusLine.command).toContain(`"${posix.statusOutput}"`);
+      const stopEntries = posix.merged.hooks.Stop;
+      const hookCommand = stopEntries[stopEntries.length - 1].hooks[0].command;
+      expect(hookCommand).toContain(posix.eventsOutput);
+    }
+    // The exe path is always emitted; the WSL UNC cliPath converts at spawn
+    // time (adaptCommandForShell), not here -- builder output keeps it quoted.
+    expect(posix.command).toContain('claude');
+  });
+});

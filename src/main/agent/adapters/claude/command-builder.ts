@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { toForwardSlash, quoteArg, isUnixLikeShell } from '../../../../shared/paths';
+import { toForwardSlash, toWslPath, quoteArg, isUnixLikeShell, isWslShell } from '../../../../shared/paths';
 import { resolveBridgeScript } from '../../shared/bridge-utils';
 import { interpolateTemplate } from '../../shared/template-utils';
 import { buildHooks } from './hook-manager';
@@ -132,6 +132,13 @@ export class CommandBuilder {
     const { shell } = options;
     const parts = [quoteArg(options.cliPath, shell)];
 
+    // Paths handed to the CLI as arguments are read by the claude PROCESS,
+    // which for a WSL session runs inside the Linux distro - Windows paths
+    // (even forward-slashed) do not resolve there. Everything else keeps the
+    // forward-slash Windows form, which every non-WSL shell accepts.
+    const argPath = (p: string) =>
+      shell && isWslShell(shell) ? toWslPath(p) : toForwardSlash(p);
+
     // Build the --settings path. When statusOutputPath is provided we always
     // create a merged settings file that includes the statusLine config so
     // Claude Code pipes usage data to our bridge script.
@@ -163,7 +170,7 @@ export class CommandBuilder {
     // --settings flag: all sessions (main repo and worktree) use a merged
     // settings file in the session directory
     if (mergedSettingsPath) {
-      parts.push('--settings', quoteArg(toForwardSlash(mergedSettingsPath), shell));
+      parts.push('--settings', quoteArg(argPath(mergedSettingsPath), shell));
     }
 
     // --mcp-config: deliver kangentic MCP server without modifying .mcp.json.
@@ -171,7 +178,7 @@ export class CommandBuilder {
     // We do NOT use --strict-mcp-config because that would block the user's own
     // servers (e.g. context7) configured in .mcp.json.
     if (this.lastMcpConfigPath) {
-      parts.push('--mcp-config', quoteArg(toForwardSlash(this.lastMcpConfigPath), shell));
+      parts.push('--mcp-config', quoteArg(argPath(this.lastMcpConfigPath), shell));
       this.lastMcpConfigPath = null;
     }
 
@@ -299,8 +306,18 @@ export class CommandBuilder {
     // Resolve bridge scripts. In production, bridge scripts are copied next
     // to the main bundle by scripts/build.js. In dev (esbuild watch),
     // __dirname is .vite/build/ so we fall back to the source tree.
-    const statusBridge = toForwardSlash(resolveBridgeScript('status-bridge'));
-    const statusPath = toForwardSlash(options.statusOutputPath!);
+    //
+    // The statusLine and hook commands below are executed by the claude
+    // PROCESS, which for a WSL session runs inside the Linux distro - so the
+    // bridge script and output paths must be in WSL form (/mnt/<drive>/...).
+    // The scripts themselves stay on the Windows side: WSL's node runs them
+    // through the drvfs mount, and the status/events files land in the same
+    // Windows files Kangentic already watches. Requires `node` on PATH inside
+    // the distro (the session shell's login environment supplies it).
+    const bridgePath = (p: string) =>
+      options.shell && isWslShell(options.shell) ? toWslPath(p) : toForwardSlash(p);
+    const statusBridge = bridgePath(resolveBridgeScript('status-bridge'));
+    const statusPath = bridgePath(options.statusOutputPath!);
 
     const merged: ClaudeSettings = {
       ...baseSettings,
@@ -312,9 +329,9 @@ export class CommandBuilder {
     };
 
     // Merge event-bridge hooks (preserve existing user hooks)
-    const eventsPath = options.eventsOutputPath ? toForwardSlash(options.eventsOutputPath) : null;
+    const eventsPath = options.eventsOutputPath ? bridgePath(options.eventsOutputPath) : null;
     if (eventsPath) {
-      const eventBridge = toForwardSlash(resolveBridgeScript('event-bridge'));
+      const eventBridge = bridgePath(resolveBridgeScript('event-bridge'));
       merged.hooks = buildHooks(eventBridge, eventsPath, baseSettings.hooks || {});
     }
 

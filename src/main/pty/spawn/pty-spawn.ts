@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { isUncPath, isCmdShell } from '../../../shared/paths';
 import { trackEvent, sanitizeErrorMessage } from '../../analytics/analytics';
 
@@ -7,6 +8,26 @@ import { trackEvent, sanitizeErrorMessage } from '../../analytics/analytics';
 export interface ShellInvocation {
   exe: string;
   args: string[];
+}
+
+/**
+ * Absolutize a bare Windows executable name against System32.
+ *
+ * node-pty's ConPTY backend does not PATH-search a bare exe name the way a
+ * shell does (empirically: `pty.spawn('wsl', ...)` throws "File not found"
+ * while the absolute `C:\Windows\System32\wsl.exe` spawns fine), so the
+ * `wsl` from a "wsl -d <distro>" shell spec must be resolved before spawn.
+ * Left untouched when already absolute or when the System32 candidate does
+ * not exist (non-Windows, or an exe living elsewhere).
+ */
+export function resolveBareWindowsExe(exe: string): string {
+  if (path.isAbsolute(exe)) return exe;
+  const system32Candidate = path.join(
+    process.env.SystemRoot ?? 'C:\\Windows',
+    'System32',
+    exe.toLowerCase().endsWith('.exe') ? exe : `${exe}.exe`,
+  );
+  return fs.existsSync(system32Candidate) ? system32Candidate : exe;
 }
 
 /**
@@ -22,7 +43,7 @@ export function resolveShellArgs(shell: string): ShellInvocation {
   const shellName = shell.toLowerCase();
   if (shellName.startsWith('wsl ')) {
     const parts = shell.split(/\s+/);
-    return { exe: parts[0], args: parts.slice(1) };
+    return { exe: resolveBareWindowsExe(parts[0]), args: parts.slice(1) };
   }
   if (shellName.includes('cmd')) return { exe: shell, args: [] };
   if (shellName.includes('powershell') || shellName.includes('pwsh')) {

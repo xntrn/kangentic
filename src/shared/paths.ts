@@ -82,11 +82,33 @@ export function toGitBashPath(windowsPath: string): string {
 }
 
 /**
+ * Parse a WSL filesystem UNC path (`\\wsl$\<distro>\...` or
+ * `\\wsl.localhost\<distro>\...`, either slash style) into the distro name
+ * and the path as seen from INSIDE that distro. Returns null for anything
+ * else, including a bare `\\wsl$` with no distro segment.
+ *
+ *   \\wsl.localhost\Ubuntu\home\dev\bin\claude
+ *     → { distro: 'Ubuntu', linuxPath: '/home/dev/bin/claude' }
+ */
+export function parseWslUncPath(p: string): { distro: string; linuxPath: string } | null {
+  const match = /^[\\/]{2}wsl(?:\$|\.localhost)[\\/]+([^\\/]+)([\\/].*)?$/i.exec(p);
+  if (!match) return null;
+  const linuxPath = (match[2] ?? '/').replace(/\\/g, '/');
+  return { distro: match[1], linuxPath };
+}
+
+/**
  * Convert a Windows-style path to WSL POSIX format.
- *   C:\Users\dev → /mnt/c/Users/dev
+ *   C:\Users\dev                    → /mnt/c/Users/dev
+ *   \\wsl$\Ubuntu\home\dev          → /home/dev (native path inside the distro)
  */
 export function toWslPath(windowsPath: string): string {
-  // UNC: WSL cannot access Windows UNC shares via /mnt/.
+  // A path INTO a WSL distro's own filesystem: strip the UNC prefix down to
+  // the native Linux path. (Cross-distro access is not representable; the
+  // caller is expected to target the distro the session runs in.)
+  const wslUnc = parseWslUncPath(windowsPath);
+  if (wslUnc) return wslUnc.linuxPath;
+  // Other UNC: WSL cannot access Windows UNC shares via /mnt/.
   // Convert slashes as best-effort; user must mount the share in WSL.
   if (isUncPath(windowsPath)) {
     return windowsPath.replace(/\\/g, '/');
@@ -112,6 +134,17 @@ export function isUnixLikeShell(shellName: string): boolean {
     !lower.includes('powershell') &&
     !lower.includes('pwsh')
   );
+}
+
+/**
+ * True when the shell spec targets WSL (`wsl -d <distro>` path form or a
+ * `WSL: <distro>` display name). Commands typed into such a session run
+ * INSIDE the Linux distro, so every filesystem path they reference must be
+ * in WSL form (/mnt/<drive>/... or a native Linux path) - Windows `C:` paths
+ * do not resolve there, even forward-slashed.
+ */
+export function isWslShell(shellName: string): boolean {
+  return shellName.toLowerCase().startsWith('wsl');
 }
 
 /**
@@ -148,8 +181,7 @@ export function adaptCommandForShell(cmd: string, shellName: string): string {
   }
 
   if (isUnixLikeShell(lower)) {
-    const isWsl = lower.startsWith('wsl');
-    return convertWindowsExePath(cmd, isWsl);
+    return convertWindowsExePath(cmd, isWslShell(lower));
   }
 
   return cmd;
@@ -257,39 +289,68 @@ export function quoteArg(
  */
 export function convertWindowsExePath(cmd: string, isWsl: boolean): string {
   // UNC paths (\\server\share) - normalize slashes in the exe path only,
-  // leaving arguments after it unchanged. Exe paths are almost never on
-  // network shares, but handle gracefully if they are.
+  // leaving arguments after it unchanged. For a WSL target, a UNC path INTO
+  // the distro's own filesystem (\\wsl$\<distro>\... or
+  // \\wsl.localhost\<distro>\...) becomes the native Linux path, so a CLI
+  // installed inside WSL can be configured directly by its Windows-visible
+  // UNC path. Other shares keep the best-effort slash normalization.
+  //
+  // Quoted variants cover BOTH quote styles: quoteArg double-quotes for
+  // PowerShell/cmd but single-quotes for unix-like shells (including WSL) -
+  // the shells this conversion exists for - so a single-quoted Windows exe
+  // path must convert too, not slip through untouched.
+  const convertUnc = (uncPath: string): string =>
+    (isWsl && parseWslUncPath(uncPath)?.linuxPath) || uncPath.replace(/\\/g, '/');
+
   if (cmd.startsWith('"\\\\')) {
     return cmd.replace(
       /^"(\\\\[^"]+)"/,
       (_m, uncPath: string) => {
-        const posix = uncPath.replace(/\\/g, '/');
+        const posix = convertUnc(uncPath);
         return posix.includes(' ') ? `"${posix}"` : posix;
+      },
+    );
+  }
+  if (cmd.startsWith("'\\\\")) {
+    return cmd.replace(
+      /^'(\\\\[^']+)'/,
+      (_m, uncPath: string) => {
+        const posix = convertUnc(uncPath);
+        return posix.includes(' ') ? `'${posix}'` : posix;
       },
     );
   }
   if (cmd.startsWith('\\\\')) {
     return cmd.replace(
       /^(\\\\[^\s]+)/,
-      (_m, uncPath: string) => uncPath.replace(/\\/g, '/'),
+      (_m, uncPath: string) => convertUnc(uncPath),
     );
   }
 
   const prefix = isWsl ? '/mnt/' : '/';
+  const convertDrive = (drive: string, rest: string): string =>
+    `${prefix}${drive.toLowerCase()}${rest.replace(/\\/g, '/')}`;
 
   if (cmd.startsWith('"')) {
     return cmd.replace(
       /^"([A-Za-z]):((?:\\[^"]+)+)"/,
       (_m, drive: string, rest: string) => {
-        const posix = `${prefix}${drive.toLowerCase()}${rest.replace(/\\/g, '/')}`;
+        const posix = convertDrive(drive, rest);
         return posix.includes(' ') ? `"${posix}"` : posix;
       },
     );
   }
-
+  if (cmd.startsWith("'")) {
+    return cmd.replace(
+      /^'([A-Za-z]):((?:\\[^']+)+)'/,
+      (_m, drive: string, rest: string) => {
+        const posix = convertDrive(drive, rest);
+        return posix.includes(' ') ? `'${posix}'` : posix;
+      },
+    );
+  }
   return cmd.replace(
     /^([A-Za-z]):((?:\\[^\s]+)+)/,
-    (_m, drive: string, rest: string) =>
-      `${prefix}${drive.toLowerCase()}${rest.replace(/\\/g, '/')}`,
+    (_m, drive: string, rest: string) => convertDrive(drive, rest),
   );
 }
