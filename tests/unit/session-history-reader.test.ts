@@ -336,7 +336,13 @@ describe('SessionHistoryReader', () => {
     // The pre-existing bytes are behind the EOF cursor, so parse is never called
     // for them (contrast the default-cursor test above, which reads them).
     expect(parse).not.toHaveBeenCalled();
-    expect(callbacks.onFirstTelemetry).not.toHaveBeenCalled();
+    // But the attach itself seeds the resumed session's truth: telemetry is
+    // declared flowing (suppresses the PTY fallback - codex 0.147's animated
+    // idle placeholder defeats silence-based tracking) and the agent is
+    // reported Idle, since a resumed CLI sits at its prompt. A real turn
+    // later appends task_started and flips Thinking via the parse path.
+    expect(callbacks.onFirstTelemetry).toHaveBeenCalledWith('session-resume');
+    expect(callbacks.onActivity).toHaveBeenCalledWith('session-resume', Activity.Idle);
     expect(reader.isAttached('session-resume')).toBe(true);
   });
 

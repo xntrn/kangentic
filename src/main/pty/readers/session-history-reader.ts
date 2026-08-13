@@ -196,6 +196,23 @@ export class SessionHistoryReader {
       });
       this.states.set(sessionId, state);
 
+      // A startAtEnd resume deliberately parses nothing until fresh entries
+      // append - but that also meant onFirstTelemetry never fired and the
+      // consumer's fallback PTY tracker stayed active. Codex 0.147's idle
+      // TUI continuously animates its input-placeholder text, so that
+      // fallback read a resumed-and-idle codex as "thinking" forever (the
+      // dedup ring can't absorb a typewriter animation's dozens of unique
+      // frames). Seed the truth at attach instead: the history file exists
+      // (locate confirmed it), the resumed agent is by definition sitting
+      // at its prompt, so suppress the fallback and report Idle now. A real
+      // post-resume turn appends task_started and flips Thinking through
+      // the normal parse path.
+      if (state.startedAtEnd && !state.handoffDone) {
+        state.handoffDone = true;
+        this.callbacks.onFirstTelemetry(sessionId);
+        this.callbacks.onActivity(sessionId, Activity.Idle);
+      }
+
       // Trigger an initial read immediately - FileWatcher only fires on
       // subsequent changes, but the file likely has content already.
       this.processChange(sessionId, state);
