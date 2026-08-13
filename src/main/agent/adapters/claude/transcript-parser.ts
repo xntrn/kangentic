@@ -1,6 +1,9 @@
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { toForwardSlash, toWslPath } from '../../../../shared/paths';
+import { getAllResolvedWslHomeUncs } from '../../shared/wsl-home';
 import type {
   TranscriptEntry,
   TranscriptBlock,
@@ -534,18 +537,38 @@ export async function parseClaudeTranscriptToolCounts(filePath: string): Promise
 
 /**
  * Locate the JSONL file for a Claude session given its agent session id
- * and original cwd. Returns null if the file does not exist (no polling -
- * unlike SessionHistoryReader.locate, this is called on demand and the
- * caller already knows the session has run).
+ * and original cwd.
+ *
+ * Candidates cover every home a claude might have written under: the
+ * Windows home (a Windows-run claude, slug of the Windows cwd) and every
+ * WSL distro home resolved so far (a \\wsl$-run claude writes in the
+ * DISTRO's ~/.claude/projects, slugging the cwd AS IT SEES IT - the /mnt
+ * or native form - so that candidate slugs the WSL-mapped cwd). First
+ * existing candidate wins; the session id makes a wrong-home collision
+ * impossible. Falls back to the Windows-home path when nothing exists yet
+ * (callers already handle a missing file), preserving prior behavior.
+ *
+ * Cross-agent handoffs depend on this: a swimlane move away from a WSL
+ * claude extracts handoff context from this transcript, and the
+ * Windows-home-only lookup silently handed over nothing.
  */
 export function locateClaudeTranscriptFile(agentSessionId: string, cwd: string): string {
-  return path.join(
+  const fileName = `${agentSessionId}.jsonl`;
+  const windowsCandidate = path.join(
     os.homedir(),
     '.claude',
     'projects',
     claudeProjectSlug(cwd),
-    `${agentSessionId}.jsonl`,
+    fileName,
   );
+  const wslCwd = toWslPath(toForwardSlash(cwd));
+  const candidates = [
+    windowsCandidate,
+    ...getAllResolvedWslHomeUncs().map((home) =>
+      path.join(home, '.claude', 'projects', claudeProjectSlug(wslCwd), fileName),
+    ),
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? windowsCandidate;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

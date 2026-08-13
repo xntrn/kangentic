@@ -27,7 +27,9 @@ import { CommandBuilder } from '../../src/main/agent/adapters/claude';
 import { resolveWslGatewayAddress, rewriteLoopbackHostForWsl } from '../../src/main/agent/shared/wsl-network';
 import { buildAllowedHosts } from '../../src/main/agent/mcp-http-server';
 import { CodexCommandBuilder } from '../../src/main/agent/adapters/codex/command-builder';
-import { setCodexHomeDirOverride, codexSessionsDirForToday } from '../../src/main/agent/adapters/codex/session-history-parser';
+import { codexSessionsDirsForToday } from '../../src/main/agent/adapters/codex/session-history-parser';
+import { registerResolvedWslHomeUncForTests } from '../../src/main/agent/shared/wsl-home';
+import { locateClaudeTranscriptFile } from '../../src/main/agent/adapters/claude/transcript-parser';
 
 describe('parseWslUncPath', () => {
   it('parses \\\\wsl$\\<distro> paths', () => {
@@ -281,10 +283,6 @@ describe('Claude merged settings for WSL sessions', () => {
 });
 
 describe('Codex WSL support', () => {
-  afterEach(() => {
-    setCodexHomeDirOverride(null);
-  });
-
   it('emits -C in /mnt form for WSL shells (new session and resume)', () => {
     const builder = new CodexCommandBuilder();
     const fresh = builder.buildCodexCommand({
@@ -322,17 +320,42 @@ describe('Codex WSL support', () => {
     expect(command).not.toContain('/mnt/');
   });
 
-  it('rollout sessions dir follows the home override (distro home via \\\\wsl$)', () => {
-    const defaultDir = codexSessionsDirForToday();
-    expect(defaultDir.startsWith(os.homedir())).toBe(true);
+  it('rollout scan covers the UNION of Windows home and resolved distro homes', () => {
+    // Registration only ever grows - a later detection with a different
+    // config must never remove a home from the scan set (the flapping a
+    // single "current home" slot allowed).
+    registerResolvedWslHomeUncForTests('TestDistro', '\\\\wsl.localhost\\TestDistro\\home\\dev');
 
-    setCodexHomeDirOverride('\\\\wsl.localhost\\Ubuntu\\home\\dev');
-    const overridden = codexSessionsDirForToday();
-    expect(overridden.startsWith('\\\\wsl.localhost\\Ubuntu\\home\\dev')).toBe(true);
-    expect(overridden).toContain('.codex');
+    const dirs = codexSessionsDirsForToday();
+    expect(dirs.some((d) => d.startsWith(os.homedir()))).toBe(true);
+    expect(dirs.some((d) => d.startsWith('\\\\wsl.localhost\\TestDistro\\home\\dev'))).toBe(true);
+    for (const dir of dirs) expect(dir).toContain('.codex');
+  });
+});
 
-    setCodexHomeDirOverride(null);
-    expect(codexSessionsDirForToday()).toBe(defaultDir);
+describe('Claude transcript location across homes', () => {
+  it('finds a transcript in a resolved distro home, slugging the WSL-mapped cwd', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'wsl-home-'));
+    try {
+      registerResolvedWslHomeUncForTests('TranscriptDistro', tmpHome);
+      // A WSL claude in a C:\ project sees /mnt/c/... and slugs THAT.
+      const cwd = 'C:\\projects\\myrepo';
+      const slug = '-mnt-c-projects-myrepo';
+      const transcriptDir = path.join(tmpHome, '.claude', 'projects', slug);
+      fs.mkdirSync(transcriptDir, { recursive: true });
+      const transcript = path.join(transcriptDir, 'abc-123.jsonl');
+      fs.writeFileSync(transcript, '');
+
+      expect(locateClaudeTranscriptFile('abc-123', cwd)).toBe(transcript);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to the Windows-home path when no candidate exists', () => {
+    const located = locateClaudeTranscriptFile('no-such-session', 'C:\\projects\\nowhere');
+    expect(located.startsWith(os.homedir())).toBe(true);
+    expect(located).toContain('.claude');
   });
 });
 

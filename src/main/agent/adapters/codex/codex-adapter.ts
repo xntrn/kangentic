@@ -1,7 +1,7 @@
 import { CodexDetector } from './detector';
 import { CodexCommandBuilder } from './command-builder';
 import { removeHooks as removeCodexHooks } from './hook-manager';
-import { CodexSessionHistoryParser, setCodexHomeDirOverride } from './session-history-parser';
+import { CodexSessionHistoryParser } from './session-history-parser';
 import { parseWslUncPath } from '../../../../shared/paths';
 import { resolveWslHomeUnc } from '../../shared/wsl-home';
 import { createCodexCommandInjectionVerifier } from './command-injection-verifier';
@@ -65,21 +65,19 @@ export class CodexAdapter implements AgentAdapter {
     const info = await this.detector.detect(overridePath);
     // A \\wsl$ codex runs inside the distro and writes its rollout files
     // (the source of ALL codex telemetry: session-id fallback, model,
-    // context window, tokens) under the DISTRO's ~/.codex. Point the
-    // session-history parser at that home, reached through the \\wsl$
-    // share. Fire-and-forget: detection is on the spawn path and must not
-    // block on a wslpath round-trip; an unresolved home leaves the Windows
-    // fallback (the pre-WSL behavior), and the rollout scan's own retry
-    // polling absorbs the sub-second warm-up on first detection.
+    // context window, tokens) under the DISTRO's ~/.codex. Warm the shared
+    // distro-home resolver so the session-history parser's union scan (see
+    // codexSessionsDirsForDate) covers that home through the \\wsl$ share.
+    // Warm-only, never a reset: concurrent detections with different
+    // configs (settings sweep vs project-override spawn) must not fight
+    // over a single "current home". Fire-and-forget: detection is on the
+    // spawn path and must not block on a wslpath round-trip; the rollout
+    // scan's retry polling absorbs the sub-second warm-up.
     const wslUnc = info.found && info.path ? parseWslUncPath(info.path) : null;
     if (wslUnc) {
-      resolveWslHomeUnc(wslUnc.distro)
-        .then((home) => setCodexHomeDirOverride(home))
-        .catch((error) => {
-          console.warn(`[codex] could not resolve WSL home for distro ${wslUnc.distro}; rollout telemetry will look in the Windows home:`, (error as Error).message);
-        });
-    } else {
-      setCodexHomeDirOverride(null);
+      resolveWslHomeUnc(wslUnc.distro).catch((error) => {
+        console.warn(`[codex] could not resolve WSL home for distro ${wslUnc.distro}; rollout telemetry will look in the Windows home:`, (error as Error).message);
+      });
     }
     return info;
   }

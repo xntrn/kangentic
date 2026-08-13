@@ -50,3 +50,21 @@ export function resolveWslHomeUnc(distro: string): Promise<string> {
 export function getResolvedWslHomeUnc(distro: string): string | null {
   return wslHomeUncResolved.get(distro) ?? null;
 }
+
+/**
+ * Every distro home resolved so far (Windows UNC paths). Consumers that
+ * scan for agent-written files (codex rollouts, claude transcripts) search
+ * the UNION of the Windows home and these - membership only ever grows, so
+ * no ordering of detections or settings sweeps can flip a consumer away
+ * from a home it needs (the flapping a single "current home" slot allows).
+ * The file-level filters (session ids, cwd, timestamps) disambiguate which
+ * home actually holds the wanted file.
+ */
+export function getAllResolvedWslHomeUncs(): string[] {
+  return [...wslHomeUncResolved.values()];
+}
+
+/** Test seam: register a resolved distro home without shelling out to wsl.exe. */
+export function registerResolvedWslHomeUncForTests(distro: string, homeUnc: string): void {
+  wslHomeUncResolved.set(distro, homeUnc);
+}

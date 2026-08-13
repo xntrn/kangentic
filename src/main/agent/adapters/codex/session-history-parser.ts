@@ -10,6 +10,7 @@ import {
   type SessionEvent,
 } from '../../../../shared/types';
 import { toWslPath } from '../../../../shared/paths';
+import { getAllResolvedWslHomeUncs } from '../../shared/wsl-home';
 
 /**
  * Parser for Codex CLI's native session history files (rollout JSONL).
@@ -72,7 +73,7 @@ export class CodexSessionHistoryParser {
     const normalizedCwd = normalizeCwdForCompare(options.cwd);
     // rollout-<ISO-timestamp>-<UUID>.jsonl
     const pattern = /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
-    const directories = Array.from(new Set([codexSessionsDirForToday(), codexSessionsDirForYesterday()]));
+    const directories = Array.from(new Set([...codexSessionsDirsForToday(), ...codexSessionsDirsForYesterday()]));
 
     const maxAttempts = options.maxAttempts ?? 20; // ~10s at 500ms intervals
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -115,7 +116,7 @@ export class CodexSessionHistoryParser {
     const { agentSessionId } = options;
     // UTC date for the directory structure. Codex writes the file under
     // the current UTC date regardless of local timezone.
-    const directory = codexSessionsDirForToday();
+    const todayDirs = codexSessionsDirsForToday();
     // Embed the session UUID in the filename regex. Codex writes:
     //   rollout-<ISO-timestamp>-<sessionUUID>.jsonl
     // We don't know the timestamp prefix, but the UUID suffix is unique.
@@ -124,13 +125,15 @@ export class CodexSessionHistoryParser {
 
     const maxAttempts = 10;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const found = findMatchingFile(directory, pattern);
-      if (found) return found;
-      // On the first attempt, also check yesterday's dir in case the
+      for (const directory of todayDirs) {
+        const found = findMatchingFile(directory, pattern);
+        if (found) return found;
+      }
+      // On the first attempt, also check yesterday's dirs in case the
       // session spans a UTC date rollover.
       if (attempt === 0) {
-        const yesterday = codexSessionsDirForYesterday();
-        if (yesterday !== directory) {
+        for (const yesterday of codexSessionsDirsForYesterday()) {
+          if (todayDirs.includes(yesterday)) continue;
           const foundYesterday = findMatchingFile(yesterday, pattern);
           if (foundYesterday) return foundYesterday;
         }
@@ -304,42 +307,36 @@ function parseTimestamp(value: unknown): number {
 }
 
 /**
- * The home directory codex actually writes its rollout files under. Null
- * means the Windows-side `os.homedir()` (the pre-WSL behavior). For a CLI
- * configured by its \\wsl$ UNC path, the codex PROCESS runs inside the
- * distro and its `~/.codex` lives there - CodexAdapter.detect() resolves
- * the distro home (a Windows-visible \\wsl$ UNC path) and sets it here, so
- * the rollout scan/tail reads through the share. Module-level because the
- * runtime-strategy callbacks are static function references with no adapter
- * context to thread a value through.
+ * Every home directory codex might write its rollout files under: the
+ * Windows home (a Windows-run codex) plus every WSL distro home resolved so
+ * far (a \\wsl$-configured codex runs inside its distro; CodexAdapter's
+ * detect() warms the shared resolver, and the resulting UNC paths are read
+ * through the share). A UNION - not a single "current home" - because
+ * detection runs concurrently for different configs (the settings sweep
+ * uses the GLOBAL config while a project spawn may use a project override),
+ * and a single slot flapped between homes with detection timing. The scan
+ * filters (session id in the filename, session_meta cwd + timestamp)
+ * disambiguate which home actually holds the wanted rollout.
  */
-let codexHomeDirOverride: string | null = null;
-
-export function setCodexHomeDirOverride(homeDir: string | null): void {
-  codexHomeDirOverride = homeDir;
-}
-
-/**
- * Compute `<codex home>/.codex/sessions/<YYYY>/<MM>/<DD>/` using the
- * current UTC date. Cross-platform path construction via path.join.
- */
-export function codexSessionsDirForToday(): string {
+export function codexSessionsDirsForToday(): string[] {
   const now = new Date();
-  return codexSessionsDirForDate(now);
+  return codexSessionsDirsForDate(now);
 }
 
-export function codexSessionsDirForYesterday(): string {
+export function codexSessionsDirsForYesterday(): string[] {
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  return codexSessionsDirForDate(yesterday);
+  return codexSessionsDirsForDate(yesterday);
 }
 
-function codexSessionsDirForDate(date: Date): string {
+function codexSessionsDirsForDate(date: Date): string[] {
   // toISOString() always returns UTC; slice(0, 10) → "YYYY-MM-DD".
   const iso = date.toISOString();
   const year = iso.slice(0, 4);
   const month = iso.slice(5, 7);
   const day = iso.slice(8, 10);
-  return path.join(codexHomeDirOverride ?? os.homedir(), '.codex', 'sessions', year, month, day);
+  return [os.homedir(), ...getAllResolvedWslHomeUncs()].map((home) =>
+    path.join(home, '.codex', 'sessions', year, month, day),
+  );
 }
 
 /**

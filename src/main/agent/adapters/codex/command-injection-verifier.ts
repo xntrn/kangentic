@@ -5,8 +5,8 @@ import {
   type UserTurnRecord,
 } from '../../shared/submitted-text-verifier';
 import {
-  codexSessionsDirForToday,
-  codexSessionsDirForYesterday,
+  codexSessionsDirsForToday,
+  codexSessionsDirsForYesterday,
   findMatchingFile,
 } from './session-history-parser';
 
@@ -68,7 +68,7 @@ export function resolveCodexRolloutPath(agentSessionId: string): string | null {
   const escapedId = agentSessionId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`^rollout-.*-${escapedId}\\.jsonl$`);
 
-  for (const directory of [codexSessionsDirForToday(), codexSessionsDirForYesterday()]) {
+  for (const directory of [...codexSessionsDirsForToday(), ...codexSessionsDirsForYesterday()]) {
     const found = findMatchingFile(directory, pattern);
     if (found) {
       resolvedRolloutPaths.set(agentSessionId, found);
