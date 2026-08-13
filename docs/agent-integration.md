@@ -289,6 +289,28 @@ On first use, `ClaudeDetector` locates the Claude CLI:
 
 Returns `{ found: boolean, path: string | null, version: string | null }`.
 
+#### WSL CLI paths
+
+Every adapter's detector shares this pipeline (`shared/agent-detector.ts`),
+including the `\\wsl$\<distro>\...` handling in `execVersion`: a CLI
+configured by its WSL UNC path is probed through `wsl.exe -d <distro>`
+against the native Linux path (the UNC path itself names the distro).
+
+That probe runs in a **non-interactive** shell inside the distro, which is
+the one environment prerequisite for npm-installed CLIs (codex, gemini,
+etc.): their entrypoints start with `#!/usr/bin/env node`, and a
+version-manager-provided node (nvm, fnm) is only on PATH in *interactive*
+shells - so the probe fails with "did not produce a version" even though
+the CLI works fine when run by hand. Make node resolvable system-wide in
+the distro, e.g.:
+
+```
+sudo ln -sf ~/.nvm/versions/node/<version>/bin/node /usr/local/bin/node
+```
+
+Native-binary CLIs (claude's official installer) have no interpreter and
+are unaffected.
+
 ### Command Building
 
 `src/main/agent/adapters/claude/command-builder.ts`
