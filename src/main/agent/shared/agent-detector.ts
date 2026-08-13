@@ -79,50 +79,79 @@ export interface AgentDetectorConfig {
  * and `path.join()` implicitly via the shared `execVersion()` helper.
  */
 export class AgentDetector {
-  private cached: AgentInfo | null = null;
-  private inflight: Promise<AgentInfo> | null = null;
+  /**
+   * Detection results keyed by the override path that produced them ('' for
+   * PATH/fallback discovery). Keyed - not a singleton - because the override
+   * is per-spawn, not per-app: a project-level `agent.cliPaths` entry (from
+   * `<project>/.kangentic/config.json`) can differ from the global one, and
+   * a single cached result would let whichever detection ran first (usually
+   * the startup sweep with the GLOBAL config) silently win for every later
+   * spawn, making per-project CLI paths inert.
+   */
+  private cachedByOverride = new Map<string, AgentInfo>();
+  private inflightByOverride = new Map<string, Promise<AgentInfo>>();
+  /** The most recently resolved detection (cache hits included). */
+  private lastDetection: AgentInfo | null = null;
 
   constructor(private readonly config: AgentDetectorConfig) {}
 
   /**
-   * Resolve the CLI's path and version. Results are cached per
-   * instance; call `invalidateCache()` to force a re-check. Concurrent
-   * calls during an in-flight detection share the same promise so
-   * the CLI is only inspected once.
+   * Resolve the CLI's path and version. Results are cached per override
+   * path; call `invalidateCache()` to force a re-check. Concurrent calls
+   * for the same override during an in-flight detection share the same
+   * promise so the CLI is only inspected once.
    */
   async detect(overridePath?: string | null): Promise<AgentInfo> {
-    if (this.cached) return this.cached;
-    if (this.inflight) return this.inflight;
+    const key = overridePath ?? '';
+    const cached = this.cachedByOverride.get(key);
+    if (cached) {
+      this.lastDetection = cached;
+      return cached;
+    }
+    const inflight = this.inflightByOverride.get(key);
+    if (inflight) return inflight;
 
-    this.inflight = this.performDetection(overridePath);
+    const detection = this.performDetection(overridePath).then((info) => {
+      this.cachedByOverride.set(key, info);
+      this.lastDetection = info;
+      return info;
+    });
+    this.inflightByOverride.set(key, detection);
     try {
-      return await this.inflight;
+      return await detection;
     } finally {
-      this.inflight = null;
+      this.inflightByOverride.delete(key);
     }
   }
 
   /**
-   * Return the cached CLI version string, or null if detection has
-   * not run yet or if the CLI was not found. Does not trigger a new
-   * detection.
+   * Return the most recently detected CLI version string, or null if
+   * detection has not run yet or the CLI was not found. Does not trigger
+   * a new detection.
    */
   getCachedVersion(): string | null {
-    return this.cached?.version ?? null;
+    return this.lastDetection?.version ?? null;
   }
 
   /**
-   * Return the cached CLI path, or null if detection has not run yet
-   * or if the CLI was not found. Does not trigger a new detection.
+   * Return the most recently detected CLI path, or null if detection has
+   * not run yet or the CLI was not found. Does not trigger a new
+   * detection. "Most recent" tracks the spawn flow: every chokepoint calls
+   * detect() with its own (possibly project-level) override immediately
+   * before consulting this, so the value reflects the current spawn.
+   * Concurrent spawns of the SAME agent with DIFFERENT overrides could
+   * interleave - a niche case accepted here rather than threading the
+   * override through every consumer.
    */
   getCachedPath(): string | null {
-    return this.cached?.found ? this.cached.path : null;
+    return this.lastDetection?.found ? this.lastDetection.path : null;
   }
 
   /** Clear cached detection results so the next `detect()` call re-runs. */
   invalidateCache(): void {
-    this.cached = null;
-    this.inflight = null;
+    this.cachedByOverride.clear();
+    this.inflightByOverride.clear();
+    this.lastDetection = null;
   }
 
   private async performDetection(overridePath?: string | null): Promise<AgentInfo> {
@@ -135,12 +164,10 @@ export class AgentDetector {
       const version = await this.extractVersion(overridePath);
       if (version !== null) {
         console.log(`[agent-detect] ${name}: found via override ${overridePath} (${version})`);
-        this.cached = { found: true, path: overridePath, version };
-        return this.cached;
+        return { found: true, path: overridePath, version };
       }
       console.warn(`[agent-detect] ${name}: override ${overridePath} did not produce a version`);
-      this.cached = { found: false, path: overridePath, version: null };
-      return this.cached;
+      return { found: false, path: overridePath, version: null };
     }
 
     // 2. PATH-based discovery via `which()`. Works when Electron is
@@ -157,8 +184,7 @@ export class AgentDetector {
         const version = await this.extractVersion(whichPath);
         if (version !== null) {
           console.log(`[agent-detect] ${name}: found via PATH at ${whichPath} (${version})`);
-          this.cached = { found: true, path: whichPath, version };
-          return this.cached;
+          return { found: true, path: whichPath, version };
         }
         console.warn(
           `[agent-detect] ${name}: "${candidate}" resolved to ${whichPath} but its --version output `
@@ -182,8 +208,7 @@ export class AgentDetector {
       const version = await this.extractVersion(fallbackPath);
       if (version !== null) {
         console.log(`[agent-detect] ${name}: found via fallback ${fallbackPath} (${version})`);
-        this.cached = { found: true, path: fallbackPath, version };
-        return this.cached;
+        return { found: true, path: fallbackPath, version };
       }
     }
 
@@ -198,8 +223,7 @@ export class AgentDetector {
       `${existingFallbacks.length}/${fallbackPaths.length} fallback paths existed but failed version probe; ` +
       `${missingCount} did not exist on disk. Configure cliPath in Settings if installed elsewhere.`,
     );
-    this.cached = { found: false, path: null, version: null };
-    return this.cached;
+    return { found: false, path: null, version: null };
   }
 
   private async extractVersion(candidatePath: string): Promise<string | null> {
