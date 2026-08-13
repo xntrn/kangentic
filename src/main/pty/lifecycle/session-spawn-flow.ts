@@ -20,6 +20,7 @@ import { resolveShellArgs, buildSpawnEnv, resolveSpawnCwd } from '../spawn/pty-s
 import { handleSpawnFailure } from '../spawn/spawn-failure-handler';
 import { isShuttingDown } from '../../shutdown-state';
 import { adaptCommandForShell } from '../../../shared/paths';
+import { prefixWslSessionMarker, reapWslSessionProcesses } from '../spawn/wsl-reaper';
 
 /**
  * Default PTY dimensions a session is spawned at, before any renderer-driven
@@ -111,6 +112,10 @@ export async function performSpawn(
     const ptyRef = existing.pty;
     existing.pty = null;
     safeKillPty(ptyRef);
+    // The PTY kill only reaches wsl.exe; sweep the distro for the old
+    // session's marked processes so a hung CLI cannot survive as an orphan
+    // holding its agent session (which makes later resumes hang).
+    reapWslSessionProcesses(existing.shell, existing.id);
   }
 
   if (existing) {
@@ -527,7 +532,11 @@ export async function performSpawn(
         ptyProcess.write(cwdFixupCommand + '\r');
       }
       if (input.command) {
-        const cmd = adaptCommandForShell(input.command, shellName);
+        // WSL sessions get a session-id environment marker prefixed so the
+        // teardown reaper can find (and SIGKILL) the Linux-side process tree
+        // after the PTY dies - killing wsl.exe does NOT kill the processes
+        // inside the distro. See pty/spawn/wsl-reaper.ts.
+        const cmd = prefixWslSessionMarker(adaptCommandForShell(input.command, shellName), shellName, id);
         if (cwdFixupCommand) {
           setTimeout(() => ptyProcess.write(cmd + '\r'), 200);
         } else {

@@ -10,6 +10,7 @@ import { interpolateTaskTemplate, resolveTaskTemplateVars } from '../../agent/sh
 import { resolveDefaultBaseBranch } from '../handlers/git-stats-capture';
 import { agentRegistry } from '../../agent/agent-registry';
 import { buildSessionHistoryReference } from '../../agent/handoff/session-history-reference';
+import { isWslShell, toWslPath, toForwardSlash } from '../../../shared/paths';
 import { DEFAULT_AGENT } from '../../../shared/types';
 import type { Task, Swimlane, Project } from '../../../shared/types';
 import type { IpcContext } from '../ipc-context';
@@ -271,9 +272,20 @@ export async function spawnAgent(options: AgentSpawnOptions): Promise<void> {
       const targetAdapter = agentRegistry.get(targetAgent);
       const targetHasMcpAccess = targetAdapter?.name === 'claude';
 
+      // The receiving agent reads this path from INSIDE its own session. For
+      // a WSL shell that is the Linux world: a Windows-visible form (\\wsl$
+      // UNC to a distro transcript, or a drive-letter path) must be handed
+      // over in native form (/home/... or /mnt/...), or the agent is pointed
+      // at a file it cannot open. The DB audit record below keeps the
+      // Windows-visible original - Kangentic-side readers use that.
+      const targetShell = context.configManager.getEffectiveConfig(options.projectPath || undefined).terminal.shell;
+      const sessionFilePathForTarget = sessionFilePath && targetShell && isWslShell(targetShell)
+        ? toWslPath(toForwardSlash(sessionFilePath))
+        : sessionFilePath;
+
       handoffPromptPrefix = buildSessionHistoryReference({
         sourceAgent,
-        sessionFilePath,
+        sessionFilePath: sessionFilePathForTarget,
         targetHasMcpAccess,
       });
 

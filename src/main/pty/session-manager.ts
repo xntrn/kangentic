@@ -23,6 +23,7 @@ import { ResizeManager } from './lifecycle/resize-manager';
 import { FirstOutputTracker } from './lifecycle/first-output-tracker';
 import { disposeAdapterAttachment, removeAdapterHooks } from './lifecycle/adapter-lifecycle';
 import { safeKillPty } from './lifecycle/pty-kill';
+import { reapWslSessionProcesses } from './spawn/wsl-reaper';
 import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS, performSpawn } from './lifecycle/session-spawn-flow';
 import { SessionRegistry, toSession, filterCacheByProject, type ManagedSession, type ManagedSessionSummary } from './session-registry';
 import { createWriteQueue, type WriteQueue } from './write-queue';
@@ -1219,6 +1220,10 @@ export class SessionManager extends EventEmitter {
       const ptyRef = session.pty;
       session.pty = null; // prevent double-kill (conpty heap corruption on Windows)
       safeKillPty(ptyRef);
+      // The PTY kill only reaches wsl.exe; sweep the distro for this
+      // session's marked processes so a hung CLI cannot survive as an
+      // orphan holding its agent session. See pty/spawn/wsl-reaper.ts.
+      reapWslSessionProcesses(session.shell, sessionId);
     }
     // Drop pending bytes; a stale drain loop scheduled via setImmediate will
     // observe the disposed flag on its next tick and exit cleanly.
@@ -1343,7 +1348,14 @@ export class SessionManager extends EventEmitter {
         emitter: this,
         sessionId,
         clearPty: () => { session.pty = null; },
-        killPty: safeKillPty,
+        // Force-kill path only (a natural exit leaves nothing to reap):
+        // after the PTY dies, sweep the distro for this session's marked
+        // processes. See pty/spawn/wsl-reaper.ts.
+        killPty: (ptyRef) => {
+          const killed = safeKillPty(ptyRef);
+          reapWslSessionProcesses(session.shell, sessionId);
+          return killed;
+        },
       });
     }
 

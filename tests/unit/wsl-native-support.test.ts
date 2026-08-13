@@ -30,6 +30,7 @@ import { CodexCommandBuilder } from '../../src/main/agent/adapters/codex/command
 import { codexSessionsDirsForToday } from '../../src/main/agent/adapters/codex/session-history-parser';
 import { registerResolvedWslHomeUncForTests } from '../../src/main/agent/shared/wsl-home';
 import { locateClaudeTranscriptFile } from '../../src/main/agent/adapters/claude/transcript-parser';
+import { prefixWslSessionMarker, buildWslReaperScript } from '../../src/main/pty/spawn/wsl-reaper';
 
 describe('parseWslUncPath', () => {
   it('parses \\\\wsl$\\<distro> paths', () => {
@@ -330,6 +331,25 @@ describe('Codex WSL support', () => {
     expect(dirs.some((d) => d.startsWith(os.homedir()))).toBe(true);
     expect(dirs.some((d) => d.startsWith('\\\\wsl.localhost\\TestDistro\\home\\dev'))).toBe(true);
     for (const dir of dirs) expect(dir).toContain('.codex');
+  });
+});
+
+describe('WSL orphan reaper', () => {
+  it('prefixes WSL commands with the session marker, leaves others untouched', () => {
+    const cmd = "'/home/dev/.local/bin/claude' --resume abc";
+    expect(prefixWslSessionMarker(cmd, 'wsl -d ubuntu', 'sess-1'))
+      .toBe(`KANGENTIC_SESSION=sess-1 ${cmd}`);
+    expect(prefixWslSessionMarker(cmd, 'powershell', 'sess-1')).toBe(cmd);
+    expect(prefixWslSessionMarker(cmd, '/bin/bash', 'sess-1')).toBe(cmd);
+  });
+
+  it('sweep script targets exactly the marked processes', () => {
+    const script = buildWslReaperScript('b47c2f10-1234-5678-9abc-def012345678');
+    expect(script).toContain('KANGENTIC_SESSION=b47c2f10-1234-5678-9abc-def012345678');
+    expect(script).toContain('/proc/[0-9]*/environ');
+    expect(script).toContain('kill -9');
+    // grep -z: environ records are NUL-separated, not newline-separated.
+    expect(script).toContain('grep -qz');
   });
 });
 

@@ -26,6 +26,9 @@ vi.mock('../../src/main/pty/spawn/shell-resolver', () => {
 vi.mock('../../src/shared/paths', () => ({
   adaptCommandForShell: (cmd: string) => cmd,
   isUncPath: (p: string) => /^[\\/]{2}[^\\/]/.test(p),
+  // Real implementation - the WSL orphan reaper (pty/spawn/wsl-reaper.ts)
+  // gates on this from kill/spawn paths exercised here.
+  isWslShell: (shellName: string) => shellName.toLowerCase().startsWith('wsl'),
 }));
 
 vi.mock('../../src/main/analytics/analytics', () => ({
