@@ -946,9 +946,14 @@ describe('Shell arguments', () => {
     return vi.mocked(pty.spawn).mock.calls[vi.mocked(pty.spawn).mock.calls.length - 1];
   }
 
-  it('WSL "wsl -d Ubuntu" → exe="wsl", args=["-d", "Ubuntu"]', async () => {
+  it('WSL "wsl -d Ubuntu" → absolutized wsl exe, args=["-d", "Ubuntu"]', async () => {
+    // The bare `wsl` is absolutized against System32 when that exe exists
+    // (node-pty's ConPTY backend does not PATH-search bare names - see
+    // resolveBareWindowsExe). On machines without it (macOS/Linux CI, or
+    // Windows without WSL) the name passes through unchanged.
     const call = await spawnWithShell('wsl -d Ubuntu');
-    expect(call[0]).toBe('wsl');
+    const system32Wsl = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wsl.exe');
+    expect(call[0]).toBe(fs.existsSync(system32Wsl) ? system32Wsl : 'wsl');
     expect(call[1]).toEqual(['-d', 'Ubuntu']);
   });
 

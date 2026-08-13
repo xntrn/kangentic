@@ -1,4 +1,4 @@
-import { toForwardSlash, quoteArg, isUnixLikeShell } from '../../../../shared/paths';
+import { toForwardSlash, toWslPath, quoteArg, isUnixLikeShell, isWslShell } from '../../../../shared/paths';
 import { interpolateTemplate } from '../../shared/template-utils';
 import { buildHooks } from './hook-manager';
 import type { PermissionMode } from '../../../../shared/types';
@@ -58,6 +58,13 @@ export class CodexCommandBuilder {
   buildCodexCommand(options: CodexCommandOptions): string {
     const { shell } = options;
 
+    // The `-C` working directory is resolved by the codex PROCESS, which for
+    // a WSL session runs inside the Linux distro - Windows paths (even
+    // forward-slashed) do not resolve there. Everything else keeps the
+    // forward-slash Windows form, which every non-WSL shell accepts.
+    const argPath = (p: string) =>
+      shell && isWslShell(shell) ? toWslPath(p) : toForwardSlash(p);
+
     // Codex 0.128 redesigned the hook system; the legacy `.codex/hooks.json`
     // we used to write is no longer parsed and now produces a yellow warning
     // banner at session start. `buildHooks` is now a cleanup-only call that
@@ -76,7 +83,7 @@ export class CodexCommandBuilder {
     if (options.resume && options.sessionId) {
       parts.push(quoteArg(options.codexPath, shell));
       parts.push('resume', quoteArg(options.sessionId, shell));
-      parts.push('-C', quoteArg(toForwardSlash(options.cwd), shell));
+      parts.push('-C', quoteArg(argPath(options.cwd), shell));
       // Same ChatGPT Apps opt-out as the new-session branch below; a resumed
       // session boots the connector too, so the flag has to be repeated here.
       if (options.launchOptions?.disableApps) {
@@ -93,7 +100,7 @@ export class CodexCommandBuilder {
     }
 
     // Working directory
-    parts.push('-C', quoteArg(toForwardSlash(options.cwd), shell));
+    parts.push('-C', quoteArg(argPath(options.cwd), shell));
 
     // Approval mode
     parts.push(...mapPermissionMode(options.permissionMode));

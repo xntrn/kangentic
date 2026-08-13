@@ -26,6 +26,8 @@ import {
 import { CommandBuilder } from '../../src/main/agent/adapters/claude';
 import { resolveWslGatewayAddress, rewriteLoopbackHostForWsl } from '../../src/main/agent/shared/wsl-network';
 import { buildAllowedHosts } from '../../src/main/agent/mcp-http-server';
+import { CodexCommandBuilder } from '../../src/main/agent/adapters/codex/command-builder';
+import { setCodexHomeDirOverride, codexSessionsDirForToday } from '../../src/main/agent/adapters/codex/session-history-parser';
 
 describe('parseWslUncPath', () => {
   it('parses \\\\wsl$\\<distro> paths', () => {
@@ -275,6 +277,62 @@ describe('Claude merged settings for WSL sessions', () => {
     // The exe path is always emitted; the WSL UNC cliPath converts at spawn
     // time (adaptCommandForShell), not here -- builder output keeps it quoted.
     expect(posix.command).toContain('claude');
+  });
+});
+
+describe('Codex WSL support', () => {
+  afterEach(() => {
+    setCodexHomeDirOverride(null);
+  });
+
+  it('emits -C in /mnt form for WSL shells (new session and resume)', () => {
+    const builder = new CodexCommandBuilder();
+    const fresh = builder.buildCodexCommand({
+      codexPath: '\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\codex',
+      taskId: 't1',
+      cwd: 'C:\\projects\\repo',
+      permissionMode: 'acceptEdits',
+      shell: 'wsl -d Ubuntu',
+    });
+    expect(fresh).toContain('-C /mnt/c/projects/repo');
+
+    const resumed = builder.buildCodexCommand({
+      codexPath: '\\\\wsl$\\Ubuntu\\home\\dev\\.local\\bin\\codex',
+      taskId: 't1',
+      cwd: 'C:\\projects\\repo',
+      permissionMode: 'acceptEdits',
+      shell: 'wsl -d Ubuntu',
+      resume: true,
+      sessionId: 'abc123',
+    });
+    expect(resumed).toContain('resume abc123');
+    expect(resumed).toContain('-C /mnt/c/projects/repo');
+  });
+
+  it('keeps -C in forward-slash Windows form for non-WSL shells', () => {
+    const builder = new CodexCommandBuilder();
+    const command = builder.buildCodexCommand({
+      codexPath: 'C:\\tools\\codex.exe',
+      taskId: 't1',
+      cwd: 'C:\\projects\\repo',
+      permissionMode: 'acceptEdits',
+      shell: 'powershell',
+    });
+    expect(command).toContain('-C C:/projects/repo');
+    expect(command).not.toContain('/mnt/');
+  });
+
+  it('rollout sessions dir follows the home override (distro home via \\\\wsl$)', () => {
+    const defaultDir = codexSessionsDirForToday();
+    expect(defaultDir.startsWith(os.homedir())).toBe(true);
+
+    setCodexHomeDirOverride('\\\\wsl.localhost\\Ubuntu\\home\\dev');
+    const overridden = codexSessionsDirForToday();
+    expect(overridden.startsWith('\\\\wsl.localhost\\Ubuntu\\home\\dev')).toBe(true);
+    expect(overridden).toContain('.codex');
+
+    setCodexHomeDirOverride(null);
+    expect(codexSessionsDirForToday()).toBe(defaultDir);
   });
 });
 

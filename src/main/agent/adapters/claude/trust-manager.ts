@@ -1,12 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { toForwardSlash, toWslPath, parseWslUncPath } from '../../../../shared/paths';
 import { createSerialLock } from '../../shared/relocation-utils';
-
-const execFileAsync = promisify(execFile);
+import { resolveWslHomeUnc } from '../../shared/wsl-home';
 
 // Module-level promise chain serializing all ~/.claude.json access.
 // Both ensureWorktreeTrust and ensureMcpServerTrust target the same file,
@@ -40,49 +37,6 @@ function hostTrustTarget(): TrustTarget {
     claudeJsonPath: path.join(os.homedir(), '.claude.json'),
     projectKey: (p) => toForwardSlash(path.resolve(p)),
   };
-}
-
-/**
- * The distro home directories, as Windows UNC paths, keyed by distro name.
- * One `wslpath` round-trip per distro per app run. The resolved-value map
- * feeds the synchronous peek below.
- */
-const wslHomeUncCache = new Map<string, Promise<string>>();
-const wslHomeUncResolved = new Map<string, string>();
-
-/**
- * Resolve a distro's `$HOME` as a Windows-visible UNC path
- * (e.g. `\\wsl.localhost\Ubuntu\home\dev`) via `wslpath -w`.
- */
-function resolveWslHomeUnc(distro: string): Promise<string> {
-  let cached = wslHomeUncCache.get(distro);
-  if (!cached) {
-    cached = execFileAsync(
-      'wsl.exe',
-      ['-d', distro, '--', 'sh', '-c', 'wslpath -w "$HOME"'],
-      { timeout: 15000, windowsHide: true },
-    ).then(({ stdout }) => {
-      const home = stdout.trim();
-      if (!home) throw new Error(`empty wslpath output for distro ${distro}`);
-      wslHomeUncResolved.set(distro, home);
-      return home;
-    });
-    // Do not cache failures - a stopped distro can succeed on retry.
-    cached.catch(() => wslHomeUncCache.delete(distro));
-    wslHomeUncCache.set(distro, cached);
-  }
-  return cached;
-}
-
-/**
- * Synchronous peek at an already-resolved distro home (Windows UNC path).
- * Returns null when no resolution has completed yet. Exists for callers on
- * a synchronous path (the command-builder's TUI-preference check) that run
- * AFTER ensureTrust resolved the home during the same spawn - by then the
- * value is cached; a null simply means "behave as before the WSL support".
- */
-export function getResolvedWslHomeUnc(distro: string): string | null {
-  return wslHomeUncResolved.get(distro) ?? null;
 }
 
 /**

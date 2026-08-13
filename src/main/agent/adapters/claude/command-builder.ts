@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { toForwardSlash, toWslPath, quoteArg, isUnixLikeShell, isWslShell, parseWslUncPath } from '../../../../shared/paths';
-import { getResolvedWslHomeUnc } from './trust-manager';
+import { getResolvedWslHomeUnc } from '../../shared/wsl-home';
 import { resolveBridgeScript } from '../../shared/bridge-utils';
 import { rewriteLoopbackHostForWsl } from '../../shared/wsl-network';
 import { interpolateTemplate } from '../../shared/template-utils';

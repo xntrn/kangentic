@@ -1,7 +1,9 @@
 import { CodexDetector } from './detector';
 import { CodexCommandBuilder } from './command-builder';
 import { removeHooks as removeCodexHooks } from './hook-manager';
-import { CodexSessionHistoryParser } from './session-history-parser';
+import { CodexSessionHistoryParser, setCodexHomeDirOverride } from './session-history-parser';
+import { parseWslUncPath } from '../../../../shared/paths';
+import { resolveWslHomeUnc } from '../../shared/wsl-home';
 import { createCodexCommandInjectionVerifier } from './command-injection-verifier';
 import { parseCodexTranscript, locateCodexTranscriptFile } from './transcript-parser';
 import { migrateCodexProjectData } from './project-relocation';
@@ -60,7 +62,26 @@ export class CodexAdapter implements AgentAdapter {
   private readonly hookHolders = new Map<string, Set<string>>();
 
   async detect(overridePath?: string | null): Promise<AgentInfo> {
-    return this.detector.detect(overridePath);
+    const info = await this.detector.detect(overridePath);
+    // A \\wsl$ codex runs inside the distro and writes its rollout files
+    // (the source of ALL codex telemetry: session-id fallback, model,
+    // context window, tokens) under the DISTRO's ~/.codex. Point the
+    // session-history parser at that home, reached through the \\wsl$
+    // share. Fire-and-forget: detection is on the spawn path and must not
+    // block on a wslpath round-trip; an unresolved home leaves the Windows
+    // fallback (the pre-WSL behavior), and the rollout scan's own retry
+    // polling absorbs the sub-second warm-up on first detection.
+    const wslUnc = info.found && info.path ? parseWslUncPath(info.path) : null;
+    if (wslUnc) {
+      resolveWslHomeUnc(wslUnc.distro)
+        .then((home) => setCodexHomeDirOverride(home))
+        .catch((error) => {
+          console.warn(`[codex] could not resolve WSL home for distro ${wslUnc.distro}; rollout telemetry will look in the Windows home:`, (error as Error).message);
+        });
+    } else {
+      setCodexHomeDirOverride(null);
+    }
+    return info;
   }
 
   invalidateDetectionCache(): void {

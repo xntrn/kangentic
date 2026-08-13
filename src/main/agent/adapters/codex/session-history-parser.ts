@@ -9,6 +9,7 @@ import {
   type SessionUsage,
   type SessionEvent,
 } from '../../../../shared/types';
+import { toWslPath } from '../../../../shared/paths';
 
 /**
  * Parser for Codex CLI's native session history files (rollout JSONL).
@@ -303,8 +304,24 @@ function parseTimestamp(value: unknown): number {
 }
 
 /**
- * Compute `~/.codex/sessions/<YYYY>/<MM>/<DD>/` using the current UTC
- * date. Cross-platform path construction via path.join.
+ * The home directory codex actually writes its rollout files under. Null
+ * means the Windows-side `os.homedir()` (the pre-WSL behavior). For a CLI
+ * configured by its \\wsl$ UNC path, the codex PROCESS runs inside the
+ * distro and its `~/.codex` lives there - CodexAdapter.detect() resolves
+ * the distro home (a Windows-visible \\wsl$ UNC path) and sets it here, so
+ * the rollout scan/tail reads through the share. Module-level because the
+ * runtime-strategy callbacks are static function references with no adapter
+ * context to thread a value through.
+ */
+let codexHomeDirOverride: string | null = null;
+
+export function setCodexHomeDirOverride(homeDir: string | null): void {
+  codexHomeDirOverride = homeDir;
+}
+
+/**
+ * Compute `<codex home>/.codex/sessions/<YYYY>/<MM>/<DD>/` using the
+ * current UTC date. Cross-platform path construction via path.join.
  */
 export function codexSessionsDirForToday(): string {
   const now = new Date();
@@ -322,7 +339,7 @@ function codexSessionsDirForDate(date: Date): string {
   const year = iso.slice(0, 4);
   const month = iso.slice(5, 7);
   const day = iso.slice(8, 10);
-  return path.join(os.homedir(), '.codex', 'sessions', year, month, day);
+  return path.join(codexHomeDirOverride ?? os.homedir(), '.codex', 'sessions', year, month, day);
 }
 
 /**
@@ -370,9 +387,15 @@ function readSessionMeta(filePath: string): { id: string; cwd: string; createdAt
  * Normalize a path for cross-platform comparison. Codex writes
  * forward-slash paths in session_meta even on Windows, so we
  * convert backslashes and lowercase on win32 (case-insensitive fs).
+ *
+ * Drive-letter paths additionally map to their WSL `/mnt/<drive>` form so
+ * BOTH sides of a compare land in the same space regardless of who wrote
+ * them: a WSL-run codex records `/mnt/c/...` in session_meta while
+ * Kangentic's spawn cwd is `C:\...` - and a Windows-run codex records
+ * `C:/...`, which maps identically. POSIX paths pass through untouched.
  */
 function normalizeCwdForCompare(raw: string): string {
-  const slashed = raw.replace(/\\/g, '/');
+  const slashed = toWslPath(raw.replace(/\\/g, '/'));
   return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
 }
 
