@@ -44,9 +44,11 @@ function hostTrustTarget(): TrustTarget {
 
 /**
  * The distro home directories, as Windows UNC paths, keyed by distro name.
- * One `wslpath` round-trip per distro per app run.
+ * One `wslpath` round-trip per distro per app run. The resolved-value map
+ * feeds the synchronous peek below.
  */
 const wslHomeUncCache = new Map<string, Promise<string>>();
+const wslHomeUncResolved = new Map<string, string>();
 
 /**
  * Resolve a distro's `$HOME` as a Windows-visible UNC path
@@ -62,6 +64,7 @@ function resolveWslHomeUnc(distro: string): Promise<string> {
     ).then(({ stdout }) => {
       const home = stdout.trim();
       if (!home) throw new Error(`empty wslpath output for distro ${distro}`);
+      wslHomeUncResolved.set(distro, home);
       return home;
     });
     // Do not cache failures - a stopped distro can succeed on retry.
@@ -69,6 +72,17 @@ function resolveWslHomeUnc(distro: string): Promise<string> {
     wslHomeUncCache.set(distro, cached);
   }
   return cached;
+}
+
+/**
+ * Synchronous peek at an already-resolved distro home (Windows UNC path).
+ * Returns null when no resolution has completed yet. Exists for callers on
+ * a synchronous path (the command-builder's TUI-preference check) that run
+ * AFTER ensureTrust resolved the home during the same spawn - by then the
+ * value is cached; a null simply means "behave as before the WSL support".
+ */
+export function getResolvedWslHomeUnc(distro: string): string | null {
+  return wslHomeUncResolved.get(distro) ?? null;
 }
 
 /**

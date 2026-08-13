@@ -14,9 +14,15 @@ vi.mock('node-pty', () => ({
 }));
 
 // The probe pre-trusts its scratch cwd by writing ~/.claude.json - never
-// touch the real file from a unit test.
+// touch the real file from a unit test. resolveTrustTarget would shell out
+// to wsl.exe for a \\wsl$ cliPath, so it is stubbed to the host-shaped
+// target the non-WSL tests expect.
 vi.mock('../../src/main/agent/adapters/claude/trust-manager', () => ({
   ensureWorktreeTrust: vi.fn(async () => undefined),
+  resolveTrustTarget: vi.fn(async () => ({
+    claudeJsonPath: '/dev/null/.claude.json',
+    projectKey: (p: string) => p,
+  })),
 }));
 
 import * as pty from 'node-pty';

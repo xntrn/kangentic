@@ -29,7 +29,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { VirtualScreen } from '../../../pty/virtual-screen';
-import { ensureWorktreeTrust } from './trust-manager';
+import { ensureWorktreeTrust, resolveTrustTarget } from './trust-manager';
+import { parseWslUncPath } from '../../../../shared/paths';
 
 // The VT screen-grid renderer this probe parses through now lives in
 // src/main/pty/virtual-screen.ts (shared with the mobile bridge's
@@ -153,7 +154,9 @@ async function runModelPickerProbe(cliPath: string): Promise<string[] | undefine
     // Pre-trust the scratch cwd so the workspace-trust dialog never renders.
     // Belt and suspenders: if the dialog shows up anyway, the wait loop below
     // detects it and bails without sending a single keystroke.
-    await ensureWorktreeTrust(scratchDirectory);
+    // The trust target follows where the CLI runs: a \\wsl$ CLI reads the
+    // DISTRO's ~/.claude.json (keyed by the /mnt form of the scratch dir).
+    await ensureWorktreeTrust(scratchDirectory, await resolveTrustTarget(cliPath));
   } catch {
     return undefined;
   }
@@ -174,9 +177,19 @@ async function runModelPickerProbe(cliPath: string): Promise<string[] | undefine
     };
     // --safe-mode: hooks, plugins, MCP servers, CLAUDE.md all skipped; auth
     // and model selection work normally (verified empirically on 2.1.170).
-    probeProcess = process.platform === 'win32'
-      ? nodePty.spawn('cmd.exe', ['/c', cliPath, '--safe-mode'], spawnOptions)
-      : nodePty.spawn(cliPath, ['--safe-mode'], spawnOptions);
+    // A \\wsl$ CLI is a Linux binary cmd.exe cannot execute - spawn it inside
+    // its distro via wsl.exe instead (absolute path: node-pty's ConPTY does
+    // not PATH-search bare exe names). wsl.exe maps the Windows scratch cwd
+    // to its /mnt form automatically.
+    const wslUnc = process.platform === 'win32' ? parseWslUncPath(cliPath) : null;
+    if (wslUnc) {
+      const wslExe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wsl.exe');
+      probeProcess = nodePty.spawn(wslExe, ['-d', wslUnc.distro, '--', wslUnc.linuxPath, '--safe-mode'], spawnOptions);
+    } else {
+      probeProcess = process.platform === 'win32'
+        ? nodePty.spawn('cmd.exe', ['/c', cliPath, '--safe-mode'], spawnOptions)
+        : nodePty.spawn(cliPath, ['--safe-mode'], spawnOptions);
+    }
   } catch {
     return undefined;
   }

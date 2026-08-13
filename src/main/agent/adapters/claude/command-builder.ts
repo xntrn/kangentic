@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { toForwardSlash, toWslPath, quoteArg, isUnixLikeShell, isWslShell } from '../../../../shared/paths';
+import { toForwardSlash, toWslPath, quoteArg, isUnixLikeShell, isWslShell, parseWslUncPath } from '../../../../shared/paths';
+import { getResolvedWslHomeUnc } from './trust-manager';
 import { resolveBridgeScript } from '../../shared/bridge-utils';
 import { rewriteLoopbackHostForWsl } from '../../shared/wsl-network';
 import { interpolateTemplate } from '../../shared/template-utils';
@@ -114,10 +115,24 @@ export class CommandBuilder {
    * setting). When they have, Kangentic must NOT inject its own `tui` default -
    * `--settings` would override the user's choice. Read fresh each spawn (small
    * file, infrequent) so a `/tui` change is honored on the next session.
+   *
+   * "Global" means the file the SPAWNED claude reads: for a CLI configured by
+   * its \\wsl$ UNC path that is the distro's own ~/.claude/settings.json
+   * (reached through the \\wsl$ share; the distro home is already cached by
+   * the ensureTrust step that precedes command build in every spawn
+   * chokepoint). An unresolved distro home reads as "no explicit choice",
+   * which matches the pre-WSL behavior of never seeing WSL-side preferences.
    */
-  private userHasGlobalTuiPreference(): boolean {
+  private userHasGlobalTuiPreference(cliPath: string): boolean {
+    const wslUnc = parseWslUncPath(cliPath);
+    let claudeHomeDir: string | null = path.join(os.homedir(), '.claude');
+    if (wslUnc) {
+      const distroHome = getResolvedWslHomeUnc(wslUnc.distro);
+      claudeHomeDir = distroHome ? path.join(distroHome, '.claude') : null;
+    }
+    if (!claudeHomeDir) return false;
     try {
-      const globalSettingsPath = path.join(os.homedir(), '.claude', 'settings.json');
+      const globalSettingsPath = path.join(claudeHomeDir, 'settings.json');
       const parsedGlobalSettings = JSON.parse(fs.readFileSync(globalSettingsPath, 'utf-8')) as Record<string, unknown>;
       // Treat `tui: null` (a reset sentinel, or a hand-edited file) the same as an
       // absent key: null is not a renderer choice, so Kangentic should still inject
@@ -346,7 +361,7 @@ export class CommandBuilder {
     // project-level choice, and `userHasGlobalTuiPreference()` covers their global
     // ~/.claude/settings.json (where `/tui` persists). `--settings` outranks both,
     // so gating on both keeps Claude's native `/tui` control authoritative.
-    if (merged.tui === undefined && !this.userHasGlobalTuiPreference()) {
+    if (merged.tui === undefined && !this.userHasGlobalTuiPreference(options.cliPath)) {
       merged.tui = 'fullscreen';
     }
 

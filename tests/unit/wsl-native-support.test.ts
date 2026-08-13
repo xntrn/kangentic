@@ -250,6 +250,18 @@ describe('Claude merged settings for WSL sessions', () => {
     },
   );
 
+  it('injects the fullscreen TUI default for a WSL CLI when the distro home is unresolved', () => {
+    // A \\wsl$ CLI reads the DISTRO's ~/.claude/settings.json for its /tui
+    // choice. When the distro home has not been resolved (no ensureTrust ran
+    // in this process), the check treats it as "no explicit choice" - the
+    // fullscreen default is injected, matching pre-WSL behavior of never
+    // seeing WSL-side preferences. Crucially it must NOT read the WINDOWS
+    // settings file for a WSL CLI, so a host-side /tui choice cannot
+    // suppress the default for a distro that never chose one.
+    const { merged } = buildSession('wsl -d Ubuntu');
+    expect(merged.tui).toBe('fullscreen');
+  });
+
   // Runs on ALL platforms: a WSL-labelled shell must never mangle paths that
   // are already POSIX (macOS/Linux hosts, or WSL-side project dirs).
   it('leaves POSIX session paths untouched even when the shell is WSL', () => {
