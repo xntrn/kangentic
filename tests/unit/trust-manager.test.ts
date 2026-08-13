@@ -25,6 +25,8 @@ vi.mock('node:os', async () => {
 });
 
 import { ensureWorktreeTrust, ensureMcpServerTrust } from '../../src/main/agent/adapters/claude';
+import { resolveTrustTarget } from '../../src/main/agent/adapters/claude/trust-manager';
+import { toForwardSlash } from '../../src/shared/paths';
 
 function claudeJsonPath(): string {
   return path.join(tmpHome, '.claude.json');
@@ -350,5 +352,68 @@ describe('Concurrent trust writes', () => {
     const dataAfter = readClaudeJson();
 
     expect(dataAfter).toEqual(dataBefore);
+  });
+});
+
+describe('TrustTarget (WSL-run claude)', () => {
+  function wslStyleTarget(): { claudeJsonPath: string; projectKey: (p: string) => string } {
+    // Stands in for the \\wsl$ distro home: a separate file from the host
+    // ~/.claude.json, keyed the way the WSL-side claude sees paths.
+    const wslHome = path.join(tmpHome, 'wsl-home');
+    fs.mkdirSync(wslHome, { recursive: true });
+    return {
+      claudeJsonPath: path.join(wslHome, '.claude.json'),
+      projectKey: (p: string) => p, // tests pass pre-mapped /mnt keys directly
+    };
+  }
+
+  it('resolveTrustTarget: null and non-WSL paths use the host ~/.claude.json', async () => {
+    for (const cliPath of [null, '/usr/local/bin/claude', 'C:\\tools\\claude.cmd']) {
+      const target = await resolveTrustTarget(cliPath);
+      expect(toForwardSlash(target.claudeJsonPath)).toBe(toForwardSlash(claudeJsonPath()));
+      expect(toForwardSlash(target.projectKey('/projects/x'))).toMatch(/projects\/x$/);
+    }
+  });
+
+  it('ensureWorktreeTrust writes to the target file, not the host file', async () => {
+    const target = wslStyleTarget();
+
+    await ensureWorktreeTrust('/mnt/c/projects/myrepo', target);
+
+    expect(fs.existsSync(claudeJsonPath())).toBe(false); // host file untouched
+    const data = JSON.parse(fs.readFileSync(target.claudeJsonPath, 'utf-8'));
+    const projects = data.projects as Record<string, Record<string, unknown>>;
+    expect(projects['/mnt/c/projects/myrepo'].hasTrustDialogAccepted).toBe(true);
+  });
+
+  it('worktree parent MCP-approval copy works with /mnt keys', async () => {
+    const target = wslStyleTarget();
+    fs.writeFileSync(target.claudeJsonPath, JSON.stringify({
+      projects: {
+        '/mnt/c/projects/myrepo': {
+          hasTrustDialogAccepted: true,
+          enabledMcpjsonServers: ['kangentic', 'context7'],
+        },
+      },
+    }));
+
+    await ensureWorktreeTrust('/mnt/c/projects/myrepo/.kangentic/worktrees/task-1', target);
+
+    const data = JSON.parse(fs.readFileSync(target.claudeJsonPath, 'utf-8'));
+    const projects = data.projects as Record<string, Record<string, unknown>>;
+    const wtEntry = projects['/mnt/c/projects/myrepo/.kangentic/worktrees/task-1'];
+    expect(wtEntry.hasTrustDialogAccepted).toBe(true);
+    expect(wtEntry.enabledMcpjsonServers).toEqual(['kangentic', 'context7']);
+  });
+
+  it('ensureMcpServerTrust adds kangentic in the target file', async () => {
+    const target = wslStyleTarget();
+
+    await ensureMcpServerTrust('/mnt/c/projects/myrepo', target);
+
+    expect(fs.existsSync(claudeJsonPath())).toBe(false); // host file untouched
+    const data = JSON.parse(fs.readFileSync(target.claudeJsonPath, 'utf-8'));
+    const projects = data.projects as Record<string, Record<string, unknown>>;
+    expect(projects['/mnt/c/projects/myrepo'].enabledMcpjsonServers).toContain('kangentic');
   });
 });

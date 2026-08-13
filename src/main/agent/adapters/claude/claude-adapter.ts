@@ -10,7 +10,7 @@ import {
 } from './transcript-parser';
 import { resolveBackgroundTaskOutputFile } from './background-task-output';
 import { reportTerminatedBackgroundShells } from './background-shell-transcript';
-import { ensureWorktreeTrust, ensureMcpServerTrust } from './trust-manager';
+import { ensureWorktreeTrust, ensureMcpServerTrust, resolveTrustTarget } from './trust-manager';
 import { migrateClaudeProjectData } from './project-relocation';
 import { removeHooks as removeClaudeHooks } from './hook-manager';
 import { runCliPrintSummarize, buildSummarizePrompt } from '../../shared/auto-name';
@@ -111,8 +111,15 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async ensureTrust(workingDirectory: string): Promise<void> {
-    await ensureWorktreeTrust(workingDirectory);
-    await ensureMcpServerTrust(workingDirectory);
+    // Trust must land in the ~/.claude.json the spawned claude actually
+    // reads: for a CLI configured by its \\wsl$ UNC path, that is the WSL
+    // distro's own file, keyed by /mnt/<drive> paths. Detection runs before
+    // ensureTrust at every spawn chokepoint, so the cached path is
+    // authoritative; when absent (detection not run) the host file is used,
+    // preserving the previous behavior.
+    const trustTarget = await resolveTrustTarget(this.detector.getCachedPath());
+    await ensureWorktreeTrust(workingDirectory, trustTarget);
+    await ensureMcpServerTrust(workingDirectory, trustTarget);
   }
 
   buildCommand(options: SpawnCommandOptions): string {

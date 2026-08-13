@@ -111,6 +111,14 @@ export class AgentDetector {
     return this.cached?.version ?? null;
   }
 
+  /**
+   * Return the cached CLI path, or null if detection has not run yet
+   * or if the CLI was not found. Does not trigger a new detection.
+   */
+  getCachedPath(): string | null {
+    return this.cached?.found ? this.cached.path : null;
+  }
+
   /** Clear cached detection results so the next `detect()` call re-runs. */
   invalidateCache(): void {
     this.cached = null;
